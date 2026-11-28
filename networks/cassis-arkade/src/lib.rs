@@ -678,7 +678,9 @@ impl ArkadeAdapter {
     }
 
     /// The unspent VTXOs at the VHTLC address, largest first. Anyone can
-    /// send more there, so there may be several.
+    /// send more there, so there may be several. Unrolled ones are left
+    /// out: once a VTXO is published onchain the operator no longer
+    /// co-signs its spends, so only its unilateral paths remain.
     async fn unspent_vtxos_at(
         &self,
         options: &VhtlcOptions,
@@ -688,7 +690,9 @@ impl ArkadeAdapter {
             .outpoints_at_address(&vhtlc)
             .await?
             .into_iter()
-            .filter(|o| !o.is_spent && !o.is_swept && o.amount > bitcoin::Amount::ZERO)
+            .filter(|o| {
+                !o.is_spent && !o.is_swept && !o.is_unrolled && o.amount > bitcoin::Amount::ZERO
+            })
             .map(|o| UnspentVtxo {
                 outpoint: o.outpoint,
                 amount: o.amount,
