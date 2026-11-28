@@ -69,8 +69,8 @@ impl NetworkId {
             "arkade" => {
                 if param.is_some_and(|host| host.is_empty() || host.contains("://")) {
                     return Err(
-                        "network 'arkade' takes 'mutinynet' or an operator host without \
-                         scheme, e.g. arkade::127.0.0.1:7070"
+                        "network 'arkade' takes 'mutinynet', 'signet' or an operator host \
+                         without scheme, e.g. arkade::127.0.0.1:7070"
                             .to_string(),
                     );
                 }
