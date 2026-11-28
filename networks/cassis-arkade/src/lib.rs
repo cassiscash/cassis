@@ -44,6 +44,7 @@ use ark_core::ArkNote;
 use ark_core::Asset;
 use ark_core::BoardingOutput;
 use ark_core::VTXO_CONDITION_KEY;
+use ark_core::coin_select;
 use ark_core::contract::{SpendPath, SpendPathKind};
 use ark_core::intent::{self, IntentMessage};
 use ark_core::send::OffchainTransactions;
@@ -676,6 +677,39 @@ impl ArkadeAdapter {
         Ok(())
     }
 
+    /// Spendable coins worth `amount`, all from batches expiring no
+    /// earlier than `deadline`, soonest first as the SDK picks them. An
+    /// offchain send's outputs expire with its inputs' batch, and a claim
+    /// can land coins of a short-lived batch after the refresh, so the
+    /// SDK's own selection could fund a VHTLC that expires too early.
+    async fn coins_lasting_until(
+        &self,
+        deadline: u64,
+        amount: bitcoin::Amount,
+    ) -> Result<Vec<bitcoin::OutPoint>, NetworkError> {
+        let vtxos = self
+            .client
+            .list_vtxos_filtered(GetVtxosRequestFilter::Spendable)
+            .await
+            .map_err(|e| NetworkError::network(format!("list VTXOs: {e}")))?;
+        let lasting = vtxos
+            .spendable_offchain()
+            .map(|entry| entry.vtxo())
+            .filter(|vtxo| expiry_secs(vtxo.expires_at) >= deadline)
+            .map(|vtxo| coin_select::VirtualTxOutPoint {
+                outpoint: vtxo.outpoint,
+                script_pubkey: vtxo.script.clone(),
+                expire_at: vtxo.expires_at,
+                amount: vtxo.amount,
+                assets: vtxo.assets.clone(),
+            })
+            .collect();
+        let dust = bitcoin::Amount::from_sat(self.dust_sats.load(Ordering::Relaxed));
+        let selected = coin_select::select_vtxos(lasting, amount, dust, true)
+            .map_err(|e| NetworkError::network(format!("coins lasting until {deadline}: {e}")))?;
+        Ok(selected.into_iter().map(|coin| coin.outpoint).collect())
+    }
+
     fn claim_target(&self) -> InvoiceTarget {
         InvoiceTarget::Arkade {
             network: self.id.clone(),
@@ -1284,12 +1318,13 @@ impl Network for ArkadeAdapter {
         let amount = sat_amount(amount_msat);
         let options = self.build_options_for_outgoing(&payment_hash, receiver, expiry)?;
         let _spending = self.spending.lock().await;
-        self.refresh_vtxos_expiring_before(expiry.saturating_add(self.sweep_margin_secs))
-            .await?;
+        let deadline = expiry.saturating_add(self.sweep_margin_secs);
+        self.refresh_vtxos_expiring_before(deadline).await?;
+        let coins = self.coins_lasting_until(deadline, amount).await?;
         let address = self.script_for(&options)?.address();
         let txid = self
             .client
-            .send(vec![SendReceiver::bitcoin(address, amount)])
+            .send_selection(&coins, vec![SendReceiver::bitcoin(address, amount)])
             .await
             .map_err(|e| NetworkError::network(format!("lock: {e}")))?;
         info!(
