@@ -14,6 +14,8 @@ use bitcoin::Amount;
 use bitcoin::OutPoint;
 use bitcoin::Transaction;
 use bitcoin::Txid;
+use bitcoin::Witness;
+use esplora_client::OutputStatus;
 
 pub struct EsploraBlockchain {
     client: esplora_client::AsyncClient,
@@ -190,5 +192,35 @@ impl EsploraBlockchain {
             .await
             .map_err(|e| format!("get_header_by_hash: {e}"))?;
         Ok(u64::from(header.time))
+    }
+
+    /// The witness of the onchain input spending `outpoint`, in the
+    /// mempool or confirmed; `None` while it is unspent.
+    pub async fn spending_witness(&self, outpoint: OutPoint) -> Result<Option<Witness>, String> {
+        let status = self
+            .client
+            .get_output_status(&outpoint.txid, u64::from(outpoint.vout))
+            .await
+            .map_err(|e| format!("get_output_status: {e}"))?;
+        let Some(OutputStatus {
+            spent: true,
+            txid: Some(txid),
+            vin: Some(vin),
+            ..
+        }) = status
+        else {
+            return Ok(None);
+        };
+        let tx = self
+            .client
+            .get_tx(&txid)
+            .await
+            .map_err(|e| format!("get_tx: {e}"))?
+            .ok_or_else(|| format!("spending transaction {txid} not found"))?;
+        let input = usize::try_from(vin)
+            .ok()
+            .and_then(|vin| tx.input.get(vin))
+            .ok_or_else(|| format!("{txid} has no input {vin}"))?;
+        Ok(Some(input.witness.clone()))
     }
 }

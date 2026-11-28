@@ -389,6 +389,26 @@ pub fn preimage_from_psbt(claim_psbt: &psbt::Psbt) -> Result<Option<[u8; 32]>, S
     Ok(None)
 }
 
+/// The preimage revealed by the witness of an onchain spend of an
+/// unrolled VHTLC output: `None` unless it spent `vhtlc` through one of
+/// its claim leaves. Both push the preimage last, so it sits right
+/// before the leaf script and its control block (and any annex).
+pub fn preimage_from_witness(witness: &bitcoin::Witness, vhtlc: &VhtlcScript) -> Option<[u8; 32]> {
+    let leaf = witness.taproot_leaf_script()?;
+    if leaf.version != LeafVersion::TapScript {
+        return None;
+    }
+    let script = leaf.script;
+    if script != vhtlc.claim_script().as_script()
+        && script != vhtlc.unilateral_claim_script().as_script()
+    {
+        return None;
+    }
+    let has_annex = witness.taproot_annex().is_some();
+    let preimage_index = witness.len().checked_sub(3 + usize::from(has_annex))?;
+    witness.nth(preimage_index)?.try_into().ok()
+}
+
 fn sat_amount(amount_msat: u64) -> bitcoin::Amount {
     bitcoin::Amount::from_sat(sats_for_msat(amount_msat))
 }
@@ -1234,6 +1254,21 @@ impl Network for ArkadeAdapter {
         // refund: any spend showing it is a claim.
         let mut refunded = false;
         for outpoint in self.outpoints_at_address(&vhtlc).await? {
+            if outpoint.is_unrolled {
+                // Published onchain, so spent there if at all, through
+                // a unilateral path the indexer does not see.
+                let witness = self
+                    .chain
+                    .spending_witness(outpoint.outpoint)
+                    .await
+                    .map_err(NetworkError::network)?;
+                match witness.map(|witness| preimage_from_witness(&witness, &vhtlc)) {
+                    Some(Some(preimage)) => return Ok(OutgoingState::Claimed(Bytes32(preimage))),
+                    Some(None) => refunded = true,
+                    None => {}
+                }
+                continue;
+            }
             let Some(txid) = outpoint.is_spent.then_some(outpoint.ark_txid).flatten() else {
                 continue;
             };
@@ -1425,5 +1460,55 @@ mod tests {
             script.script_pubkey().to_hex_string(),
             "5120bec74228e3b7b5094571c4d5b1a528a91f55e45a852c3e7991b5190fc5418883"
         );
+    }
+
+    /// An onchain claim shows its preimage; a refund shows none.
+    #[test]
+    fn preimage_from_onchain_witness() {
+        let secp = Secp256k1::new();
+        let key = |byte: u8| {
+            let secret = bitcoin::secp256k1::SecretKey::from_slice(&[byte; 32]).unwrap();
+            Keypair::from_secret_key(&secp, &secret)
+                .x_only_public_key()
+                .0
+        };
+        let preimage = [0x22; 32];
+        let payment_hash = Bytes32(bitcoin::hashes::sha256::Hash::hash(&preimage).to_byte_array());
+        let delay = Sequence::from_seconds_ceil(UNILATERAL_CLAIM_DELAY_SECS).unwrap();
+        let vhtlc = VhtlcScript::new(
+            VhtlcOptions {
+                sender: key(1),
+                receiver: key(2),
+                server: key(3),
+                preimage_hash: vhtlc_payment_hash160(&payment_hash),
+                refund_locktime: 1_800_000_000,
+                unilateral_claim_delay: delay,
+                unilateral_refund_delay: delay,
+                unilateral_refund_without_receiver_delay: delay,
+            },
+            bitcoin::Network::Regtest,
+        )
+        .unwrap();
+        let spend = |script: bitcoin::ScriptBuf, stack: &[&[u8]]| {
+            let control_block = vhtlc
+                .taproot_spend_info()
+                .control_block(&(script.clone(), LeafVersion::TapScript))
+                .unwrap();
+            let mut witness = bitcoin::Witness::new();
+            for element in stack {
+                witness.push(element);
+            }
+            witness.push(script.as_bytes());
+            witness.push(control_block.serialize());
+            witness
+        };
+        let signature = [0x33; 64];
+        let claim = spend(vhtlc.unilateral_claim_script(), &[&signature, &preimage]);
+        assert_eq!(preimage_from_witness(&claim, &vhtlc), Some(preimage));
+        let refund = spend(
+            vhtlc.unilateral_refund_without_receiver_script(),
+            &[&signature],
+        );
+        assert_eq!(preimage_from_witness(&refund, &vhtlc), None);
     }
 }
