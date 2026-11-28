@@ -29,6 +29,7 @@
 //! the script's preimage hash is RIPEMD160(payment_hash).
 
 pub mod esplora;
+mod unroll;
 
 use ark_bdk_wallet::Wallet as BdkWallet;
 use ark_client::Blockchain;
@@ -132,7 +133,7 @@ pub const UNILATERAL_REFUND_GAP_SECS: u32 = 12 * 60 * 60;
 /// operator applies the same cutoff to the refund CLTV).
 pub const MIN_TIMESTAMP_LOCKTIME: u32 = 500_000_000;
 
-const RPC_TIMEOUT_SECS: u64 = 30;
+pub(crate) const RPC_TIMEOUT_SECS: u64 = 30;
 /// The chain the operator at `server_url` runs on.
 async fn operator_network(server_url: &str) -> Result<bitcoin::Network, String> {
     let mut client = ark_grpc::Client::new(server_url.to_string());
@@ -444,6 +445,10 @@ pub struct ArkadeAdapter {
     dust_sats: AtomicU64,
     client: Arc<ArkClient>,
     chain: Arc<esplora::EsploraBlockchain>,
+    /// The onchain wallet, which pays the fees of unilateral exits.
+    wallet: Arc<BdkWallet>,
+    /// Claims of unrolled VHTLCs to finish onchain (see [`unroll`]).
+    claims: unroll::ClaimJournal,
     /// How long the operator's batches last, at least (see
     /// [`Self::learn_batch_lifetime`]); `None` until a VTXO is seen.
     batch_lifetime_secs: Mutex<Option<u64>>,
@@ -515,11 +520,12 @@ impl ArkadeAdapter {
         // restart does not lose them; the operator only knows VTXOs.
         let contracts = SqliteContractStore::new(data_dir.join("contracts.db"))
             .map_err(|e| format!("arkade contract store: {e}"))?;
+        let claims = unroll::ClaimJournal::open(data_dir.join("unilateral-claims.json"))?;
         let client = OfflineClient::with_keypair(
             client_config,
             keypair,
             chain.clone(),
-            wallet,
+            wallet.clone(),
             Arc::new(InMemorySwapStorage::new()),
         )
         .with_contract_store(Box::new(contracts))
@@ -544,6 +550,8 @@ impl ArkadeAdapter {
             dust_sats: AtomicU64::new(info.dust.to_sat()),
             client: Arc::new(client),
             chain,
+            wallet,
+            claims,
             batch_lifetime_secs: Mutex::new(None),
             spending: tokio::sync::Mutex::new(()),
         };
@@ -1173,22 +1181,33 @@ impl Network for ArkadeAdapter {
         Ok(())
     }
 
+    /// Claims offchain, or, when the sender unrolled the VHTLC, journals
+    /// an onchain claim that [`Network::maintain`] finishes: it opens
+    /// only after the unroll confirms, past when callers stop retrying,
+    /// and nobody else can spend the output before the receiver's head
+    /// start is over.
     async fn claim_incoming_htlc(
         &self,
         htlc: &Htlc,
         preimage: Bytes32,
     ) -> Result<(), NetworkError> {
         let options = self.vhtlc_options(htlc)?;
-        let txid = self
-            .spend_vhtlc(
-                &options,
-                sat_amount(htlc.amount_msat),
-                true,
-                Some(&preimage.0),
-            )
-            .await?;
-        info!(parent: &self.span, "claimed {}: tx {txid}", htlc.payment_hash.short());
-        Ok(())
+        let amount = sat_amount(htlc.amount_msat);
+        match self
+            .spend_vhtlc(&options, amount, true, Some(&preimage.0))
+            .await
+        {
+            Ok(txid) => {
+                info!(parent: &self.span, "claimed {}: tx {txid}", htlc.payment_hash.short());
+                Ok(())
+            }
+            Err(error) => {
+                if self.unrolled_vtxos_at(&options, amount).await?.is_empty() {
+                    return Err(error);
+                }
+                self.claim_onchain(htlc, preimage).await
+            }
+        }
     }
 
     async fn create_outgoing_htlc(
@@ -1262,7 +1281,7 @@ impl Network for ArkadeAdapter {
                     .spending_witness(outpoint.outpoint)
                     .await
                     .map_err(NetworkError::network)?;
-                match witness.map(|witness| preimage_from_witness(&witness, &vhtlc)) {
+                match witness.map(|(_, witness)| preimage_from_witness(&witness, &vhtlc)) {
                     Some(Some(preimage)) => return Ok(OutgoingState::Claimed(Bytes32(preimage))),
                     Some(None) => refunded = true,
                     None => {}
@@ -1304,6 +1323,25 @@ impl Network for ArkadeAdapter {
         if self.outpoints_at_address(&vhtlc).await?.is_empty() {
             return Ok(());
         }
+        if self.unspent_vtxos_at(&options).await?.is_empty()
+            && let Some(vtxo) = self
+                .unrolled_vtxos_at(&options, bitcoin::Amount::ZERO)
+                .await?
+                .first()
+        {
+            // The lockup was unrolled: take it back onchain.
+            let hash = htlc.payment_hash.short();
+            return match self.step_exit(&options, vtxo, unroll::Exit::Refund).await? {
+                unroll::ExitStep::Waiting(why) => Err(NetworkError::network(why)),
+                unroll::ExitStep::Spent { txid, ours: true } => {
+                    info!(parent: &self.span, "refunded {hash} onchain: tx {txid}");
+                    Ok(())
+                }
+                unroll::ExitStep::Spent { txid, ours: false } => Err(NetworkError::network(
+                    format!("{hash} was claimed onchain by tx {txid}"),
+                )),
+            };
+        }
         let txid = self
             .spend_vhtlc(&options, bitcoin::Amount::ZERO, false, None)
             .await?;
@@ -1344,8 +1382,12 @@ impl Network for ArkadeAdapter {
     }
 
     /// A quarter of the operator's batch lifetime, so coins get several
-    /// chances to be refreshed before they expire.
+    /// chances to be refreshed before they expire; every minute while an
+    /// onchain claim is in progress, as each unroll step waits on a block.
     fn maintenance_interval(&self) -> Option<Duration> {
+        if !self.claims.is_empty() {
+            return Some(Duration::from_secs(60));
+        }
         let lifetime = self
             .batch_lifetime_secs
             .lock()
@@ -1360,6 +1402,7 @@ impl Network for ArkadeAdapter {
     /// refresh VTXOs past half their batch lifetime, so the wallet never
     /// holds coins the operator may sweep.
     async fn maintain(&self) -> Result<(), NetworkError> {
+        self.step_claims().await;
         self.refresh_dust().await?;
         let _spending = self.spending.lock().await;
         if let Some(txid) = self.onboard().await? {

@@ -194,9 +194,12 @@ impl EsploraBlockchain {
         Ok(u64::from(header.time))
     }
 
-    /// The witness of the onchain input spending `outpoint`, in the
-    /// mempool or confirmed; `None` while it is unspent.
-    pub async fn spending_witness(&self, outpoint: OutPoint) -> Result<Option<Witness>, String> {
+    /// The transaction spending `outpoint` onchain, in the mempool or
+    /// confirmed, and the witness of its input; `None` while unspent.
+    pub async fn spending_witness(
+        &self,
+        outpoint: OutPoint,
+    ) -> Result<Option<(Txid, Witness)>, String> {
         let status = self
             .client
             .get_output_status(&outpoint.txid, u64::from(outpoint.vout))
@@ -221,6 +224,6 @@ impl EsploraBlockchain {
             .ok()
             .and_then(|vin| tx.input.get(vin))
             .ok_or_else(|| format!("{txid} has no input {vin}"))?;
-        Ok(Some(input.witness.clone()))
+        Ok(Some((txid, input.witness.clone())))
     }
 }

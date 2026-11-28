@@ -8,6 +8,8 @@ async-trait = { workspace = true }
 cassis-core = { workspace = true }
 tracing = { workspace = true }
 rand = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 tokio = { workspace = true, features = ["sync", "time"] }
 
 # Arkade Rust SDK (`ark-rs`). `ark-client` is the high-level wallet
