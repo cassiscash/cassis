@@ -919,7 +919,6 @@ impl ArkadeAdapter {
         claim: bool,
         preimage: Option<&[u8; 32]>,
     ) -> Result<bitcoin::Txid, NetworkError> {
-        let vhtlc = self.script_for(options)?;
         let vtxo = self
             .unspent_vtxos_at(options)
             .await?
@@ -928,6 +927,18 @@ impl ArkadeAdapter {
             .ok_or_else(|| {
                 NetworkError::network("no unspent VTXO of the HTLC at the VHTLC address")
             })?;
+        self.spend_vhtlc_vtxo(options, vtxo, claim, preimage).await
+    }
+
+    /// [`Self::spend_vhtlc`] of the given VTXO at the VHTLC address.
+    async fn spend_vhtlc_vtxo(
+        &self,
+        options: &VhtlcOptions,
+        vtxo: UnspentVtxo,
+        claim: bool,
+        preimage: Option<&[u8; 32]>,
+    ) -> Result<bitcoin::Txid, NetworkError> {
+        let vhtlc = self.script_for(options)?;
         let our_address = self.our_offchain_address().await?;
         let (script, locktime) = if claim {
             (vhtlc.claim_script(), None)
@@ -1405,7 +1416,9 @@ impl Network for ArkadeAdapter {
                 None => refunded = true,
             }
         }
-        if refunded {
+        // Refunded once nothing is left to take back, so that a refund
+        // that stopped halfway is retried.
+        if refunded && self.unspent_vtxos_at(&options).await?.is_empty() {
             Ok(OutgoingState::Refunded)
         } else {
             Ok(OutgoingState::Pending)
@@ -1427,7 +1440,8 @@ impl Network for ArkadeAdapter {
         if self.outpoints_at_address(&vhtlc).await?.is_empty() {
             return Ok(());
         }
-        if self.unspent_vtxos_at(&options).await?.is_empty()
+        let unspent = self.unspent_vtxos_at(&options).await?;
+        if unspent.is_empty()
             && let Some(vtxo) = self
                 .unrolled_vtxos_at(&options, bitcoin::Amount::ZERO)
                 .await?
@@ -1446,10 +1460,13 @@ impl Network for ArkadeAdapter {
                 )),
             };
         }
-        let txid = self
-            .spend_vhtlc(&options, bitcoin::Amount::ZERO, false, None)
-            .await?;
-        info!(parent: &self.span, "refunded {}: tx {txid}", htlc.payment_hash.short());
+        // Anyone can send to the address, so take back every output
+        // there. With none left, the refund is already done: callers
+        // check for a claim first.
+        for vtxo in unspent {
+            let txid = self.spend_vhtlc_vtxo(&options, vtxo, false, None).await?;
+            info!(parent: &self.span, "refunded {}: tx {txid}", htlc.payment_hash.short());
+        }
         Ok(())
     }
 
