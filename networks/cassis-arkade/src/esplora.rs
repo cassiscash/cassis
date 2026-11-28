@@ -1,8 +1,8 @@
 //! Minimal [`ark_client::Blockchain`] implementation over an Esplora
 //! REST endpoint, used by the arkade adapter to satisfy the
-//! `ark_client::Client` type bounds (blockchain lookups only matter
-//! for boarding/onchain flows; the offchain HTLC paths never touch
-//! it).
+//! `ark_client::Client` type bounds. Blockchain lookups only matter
+//! for boarding and onchain flows, unilateral exits included; the
+//! offchain HTLC paths never touch it.
 
 use ark_client::Blockchain;
 use ark_client::Error;
@@ -118,14 +118,53 @@ impl Blockchain for EsploraBlockchain {
         Ok(())
     }
 
+    /// Feerate (sat/vB) to confirm within [`FEE_TARGET_BLOCKS`]. Chains
+    /// without estimates, like a fresh regtest, get the relay minimum.
     async fn get_fee_rate(&self) -> Result<f64, Error> {
-        Ok(1.0)
+        let estimates = self
+            .client
+            .get_fee_estimates()
+            .await
+            .map_err(Error::consumer)?;
+        let rate = esplora_client::convert_fee_rate(FEE_TARGET_BLOCKS, estimates)
+            .map_or(MIN_FEE_RATE, f64::from);
+        Ok(rate.max(MIN_FEE_RATE))
     }
 
-    async fn broadcast_package(&self, _txs: &[&Transaction]) -> Result<(), Error> {
-        unimplemented!("broadcast_package is not implemented for cassis-arkade")
+    /// Submit a parent and its fee-paying child together, as unilateral
+    /// exits do: the parent pays no fee of its own.
+    async fn broadcast_package(&self, txs: &[&Transaction]) -> Result<(), Error> {
+        let txs: Vec<Transaction> = txs.iter().map(|tx| (*tx).clone()).collect();
+        let result = self
+            .client
+            .submit_package(&txs, None, None)
+            .await
+            .map_err(Error::consumer)?;
+        if result.package_msg == "success" {
+            return Ok(());
+        }
+        let errors: Vec<String> = result
+            .tx_results
+            .values()
+            .filter_map(|tx| {
+                tx.error
+                    .as_ref()
+                    .map(|error| format!("{}: {error}", tx.txid))
+            })
+            .collect();
+        Err(Error::consumer(format!(
+            "package rejected ({}): {}",
+            result.package_msg,
+            errors.join("; ")
+        )))
     }
 }
+
+/// Blocks within which our onchain transactions should confirm. Most of
+/// them are unilateral exits racing a timelock, so aim for a few blocks.
+const FEE_TARGET_BLOCKS: usize = 3;
+/// Floor of any feerate we use (sat/vB): the default relay minimum.
+const MIN_FEE_RATE: f64 = 1.0;
 
 impl EsploraBlockchain {
     pub fn new(url: &str) -> Result<Self, String> {
