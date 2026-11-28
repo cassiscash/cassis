@@ -10,7 +10,7 @@
 //! * **Claim** (incoming HTLC): the receiver reveals the preimage in
 //!   the witness and signs; the operator co-signs the collaborative
 //!   claim path during submitTx/finalizeTx.
-//! * **Refund**: once the chain tip's block time passes the absolute
+//! * **Refund**: once the chain's median time past passes the absolute
 //!   `refund_locktime` timestamp, the sender spends via the "refund
 //!   without receiver" path, again co-signed by the operator.
 //! * **Batch expiry**: VTXOs, VHTLCs included, expire with the batch
@@ -106,10 +106,11 @@ const BATCH_TIMEOUT_SECS: u64 = 300;
 /// How long before its VHTLC's batch expires an HTLC must be over:
 /// after the expiry the sender still has to get its refund co-signed
 /// by the operator, before the batch can be swept, and the refund opens
-/// only once a block is timestamped past the expiry. With 10-minute
-/// blocks none comes within 20 minutes about one time in eight, so
-/// chains like that get [`SWEEP_MARGIN_SECS`].
-pub const SWEEP_MARGIN_SECS: u64 = 2 * 60 * 60;
+/// only once the chain's median time past is past the expiry, which it
+/// trails by about six blocks. With 10-minute blocks that is an hour,
+/// longer when blocks come slowly, so chains like that get
+/// [`SWEEP_MARGIN_SECS`].
+pub const SWEEP_MARGIN_SECS: u64 = 3 * 60 * 60;
 /// [`SWEEP_MARGIN_SECS`] on chains with blocks every few seconds, like
 /// mutinynet's 30 or a local regtest's, whose operators often keep
 /// batches only for hours.
@@ -336,7 +337,7 @@ pub fn outgoing_vhtlc_options(
         .map_err(|e| NetworkError::Invalid(format!("invalid recipient pubkey: {e}")))?;
     // The refund CLTV takes the route expiry directly: cassis
     // expiries are unix seconds, and the operator checks timestamp
-    // locktimes against the chain tip's block time.
+    // locktimes against the chain's median time past.
     let refund_locktime = u32::try_from(expiry)
         .map_err(|_| NetworkError::Invalid(format!("expiry {expiry} overflows nLockTime")))?;
     if refund_locktime < MIN_TIMESTAMP_LOCKTIME {
@@ -751,8 +752,9 @@ impl ArkadeAdapter {
         vhtlc_script(options, self.network)
     }
 
-    /// Timestamp of the chain tip block: what the operator holds
-    /// timestamp CLTVs against (not the wall clock).
+    /// Median time past of the chain tip: what the operator holds
+    /// timestamp CLTVs against (not the wall clock, nor the tip's own
+    /// timestamp).
     async fn tip_time(&self) -> Result<u64, NetworkError> {
         self.chain.tip_time().await.map_err(NetworkError::network)
     }

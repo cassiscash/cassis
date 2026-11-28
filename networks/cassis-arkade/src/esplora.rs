@@ -178,20 +178,22 @@ impl EsploraBlockchain {
 }
 
 impl EsploraBlockchain {
-    /// Timestamp of the current chain tip block. The operator
-    /// validates timestamp CLTVs against this, not the wall clock.
+    /// Median time past of the chain tip: the median timestamp of its
+    /// last 11 blocks, which timelocks measured in time are held against
+    /// (BIP113, BIP68), by the chain and by the operator alike. It trails
+    /// the wall clock by about six blocks.
     pub async fn tip_time(&self) -> Result<u64, String> {
         let tip_hash = self
             .client
             .get_tip_hash()
             .await
             .map_err(|e| format!("get_tip_hash: {e}"))?;
-        let header = self
+        let tip = self
             .client
-            .get_header_by_hash(&tip_hash)
+            .get_block_info(&tip_hash)
             .await
-            .map_err(|e| format!("get_header_by_hash: {e}"))?;
-        Ok(u64::from(header.time))
+            .map_err(|e| format!("get_block_info: {e}"))?;
+        Ok(tip.mediantime)
     }
 
     /// The transaction spending `outpoint` onchain, in the mempool or
