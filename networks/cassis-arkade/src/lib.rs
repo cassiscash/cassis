@@ -16,7 +16,7 @@
 //! * **Batch expiry**: VTXOs, VHTLCs included, expire with the batch
 //!   (commitment transaction) they descend from, after which the
 //!   operator may sweep it and they can no longer be spent offchain.
-//!   An HTLC must therefore be over [`SWEEP_MARGIN_SECS`] before its
+//!   An HTLC must therefore be over [`sweep_margin_secs`] before its
 //!   VHTLC's batch expires: receivers check it, and senders refresh
 //!   coins into a new batch before locking them.
 //! * **Preimage observation** (for routing): when the counterparty
@@ -101,8 +101,27 @@ const BATCH_TIMEOUT_SECS: u64 = 300;
 
 /// How long before its VHTLC's batch expires an HTLC must be over:
 /// after the expiry the sender still has to get its refund co-signed
-/// by the operator, before the batch can be swept.
-pub const SWEEP_MARGIN_SECS: u64 = 20 * 60;
+/// by the operator, before the batch can be swept, and the refund opens
+/// only once a block is timestamped past the expiry. With 10-minute
+/// blocks none comes within 20 minutes about one time in eight, so
+/// chains like that get [`SWEEP_MARGIN_SECS`].
+pub const SWEEP_MARGIN_SECS: u64 = 2 * 60 * 60;
+/// [`SWEEP_MARGIN_SECS`] on chains with blocks every few seconds, like
+/// mutinynet's 30 or a local regtest's, whose operators often keep
+/// batches only for hours.
+pub const FAST_CHAIN_SWEEP_MARGIN_SECS: u64 = 20 * 60;
+
+/// The sweep margin of the operator at `server_url` on `network`; both
+/// sides of an HTLC derive it alike, from the operator they share.
+pub fn sweep_margin_secs(network: bitcoin::Network, server_url: &str) -> u64 {
+    match network {
+        bitcoin::Network::Regtest => FAST_CHAIN_SWEEP_MARGIN_SECS,
+        bitcoin::Network::Signet if server_url == MUTINYNET_SERVER_URL => {
+            FAST_CHAIN_SWEEP_MARGIN_SECS
+        }
+        _ => SWEEP_MARGIN_SECS,
+    }
+}
 
 /// Longest a node waits between two [`Network::maintain`] runs.
 const MAINTENANCE_INTERVAL_SECS: u64 = 60 * 60;
@@ -434,6 +453,8 @@ pub struct ArkadeAdapter {
     /// shorter than its advertised unilateral exit delay, measured via
     /// [`exit_delay_secs`]; our delays are floored at this.
     exit_delay_floor_secs: u32,
+    /// See [`sweep_margin_secs`].
+    sweep_margin_secs: u64,
     keypair: Keypair,
     /// Our x-only key: VHTLC receiver when claiming, sender when locking.
     xonly: XOnlyPublicKey,
@@ -537,6 +558,7 @@ impl ArkadeAdapter {
             .await
             .map_err(|e| format!("operator info: {e}"))?;
         let span = cassis_core::network_span(span, &id);
+        let sweep_margin_secs = sweep_margin_secs(network, &server_url);
         debug!(parent: &span, "arkade wallet ready: operator={server_url} signer={}", info.signer_pk);
         let adapter = Self {
             id,
@@ -544,6 +566,7 @@ impl ArkadeAdapter {
             server_url,
             span,
             exit_delay_floor_secs: exit_delay_secs(info.unilateral_exit_delay),
+            sweep_margin_secs,
             keypair,
             xonly: keypair.x_only_public_key().0,
             server_pk_xonly: XOnlyPublicKey::from(info.signer_pk),
@@ -1197,9 +1220,10 @@ impl Network for ArkadeAdapter {
         if vtxo.amount < sat_amount(htlc.amount_msat) {
             return Err(NetworkError::invalid("VHTLC is worth less than the HTLC"));
         }
-        if vtxo.expires_at < htlc.expiry.saturating_add(SWEEP_MARGIN_SECS) {
+        let margin = self.sweep_margin_secs;
+        if vtxo.expires_at < htlc.expiry.saturating_add(margin) {
             return Err(NetworkError::invalid(format!(
-                "VHTLC's batch expires at {}, less than {SWEEP_MARGIN_SECS}s after the HTLC",
+                "VHTLC's batch expires at {}, less than {margin}s after the HTLC",
                 vtxo.expires_at
             )));
         }
@@ -1254,7 +1278,7 @@ impl Network for ArkadeAdapter {
         let amount = sat_amount(amount_msat);
         let options = self.build_options_for_outgoing(&payment_hash, receiver, expiry)?;
         let _spending = self.spending.lock().await;
-        self.refresh_vtxos_expiring_before(expiry.saturating_add(SWEEP_MARGIN_SECS))
+        self.refresh_vtxos_expiring_before(expiry.saturating_add(self.sweep_margin_secs))
             .await?;
         let address = self.script_for(&options)?.address();
         let txid = self
@@ -1451,7 +1475,7 @@ impl Network for ArkadeAdapter {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .unwrap_or(0);
-        let horizon = (lifetime / 2).max(SWEEP_MARGIN_SECS * 2);
+        let horizon = (lifetime / 2).max(self.sweep_margin_secs * 2);
         self.refresh_vtxos_expiring_before(unix_now() + horizon)
             .await
     }
