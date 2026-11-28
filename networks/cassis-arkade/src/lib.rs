@@ -477,8 +477,8 @@ pub struct ArkadeAdapter {
     /// How long the operator's batches last, at least (see
     /// [`Self::learn_batch_lifetime`]); `None` until a VTXO is seen.
     batch_lifetime_secs: Mutex<Option<u64>>,
-    /// Held while coins are picked and spent, by a lock or by upkeep, so
-    /// that two spends never pick the same ones.
+    /// Held while coins are picked and spent, by a lock, a transfer or
+    /// a refresh, so that two spends never pick the same ones.
     spending: tokio::sync::Mutex<()>,
 }
 
@@ -1204,6 +1204,7 @@ impl ArkadeAdapter {
             NetworkError::Invalid(format!("invalid arkade address '{address}': {e}"))
         })?;
         let amount = sat_amount(amount_msat);
+        let _spending = self.spending.lock().await;
         self.client
             .send(vec![SendReceiver::bitcoin(to, amount)])
             .await
@@ -1507,10 +1508,13 @@ impl Network for ArkadeAdapter {
     async fn maintain(&self) -> Result<(), NetworkError> {
         self.step_claims().await;
         self.refresh_dust().await?;
-        let _spending = self.spending.lock().await;
+        // Boarding settles only boarding outputs and recoverable coins,
+        // which no send picks, so it need not hold up lockups while it
+        // waits for a batch.
         if let Some(txid) = self.onboard().await? {
             info!(parent: &self.span, "settled boarding outputs in {txid}");
         }
+        let _spending = self.spending.lock().await;
         let lifetime = self
             .batch_lifetime_secs
             .lock()
