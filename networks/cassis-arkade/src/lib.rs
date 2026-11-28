@@ -17,7 +17,7 @@
 //!   (commitment transaction) they descend from, after which the
 //!   operator may sweep it and they can no longer be spent offchain.
 //!   An HTLC must therefore be over [`sweep_margin_secs`] before its
-//!   VHTLC's batch expires: receivers check it, and senders refresh
+//!   VHTLC's batch expires: receivers check it, and senders renew
 //!   coins into a new batch before locking them.
 //! * **Preimage observation** (for routing): when the counterparty
 //!   claims our outgoing VHTLC, the preimage is embedded in the spend
@@ -97,7 +97,7 @@ const MUTINYNET_ESPLORA_URL: &str = "https://mutinynet.com/api";
 const SIGNET_ESPLORA_URL: &str = "https://mempool.space/signet/api";
 
 /// How long the SDK may wait for the next batch event. Its default is
-/// 30s, but joining a round means waiting for the operator's session:
+/// 30s, but joining a batch swap means waiting for the operator's session:
 /// the public mutinynet operator batches every 60s, so the default can
 /// time out after the intent was already registered (and leaves the
 /// input locked to that intent).
@@ -478,7 +478,7 @@ pub struct ArkadeAdapter {
     /// [`Self::learn_batch_lifetime`]); `None` until a VTXO is seen.
     batch_lifetime_secs: Mutex<Option<u64>>,
     /// Held while coins are picked and spent, by a lock, a transfer or
-    /// a refresh, so that two spends never pick the same ones.
+    /// a renewal, so that two spends never pick the same ones.
     spending: tokio::sync::Mutex<()>,
 }
 
@@ -638,7 +638,7 @@ impl ArkadeAdapter {
     /// Settle into a new batch every spendable VTXO whose batch expires
     /// before `deadline`: an offchain send's outputs expire with its
     /// inputs' batch, so a VHTLC funded by them would expire too early.
-    async fn refresh_vtxos_expiring_before(&self, deadline: u64) -> Result<(), NetworkError> {
+    async fn renew_vtxos_expiring_before(&self, deadline: u64) -> Result<(), NetworkError> {
         let expiring = || async {
             let vtxos = self
                 .client
@@ -660,18 +660,18 @@ impl ArkadeAdapter {
         }
         info!(
             parent: &self.span,
-            "refreshing {} VTXO(s) whose batch expires before {deadline}",
+            "renewing {} VTXO(s) whose batch expires before {deadline}",
             outpoints.len()
         );
         let mut rng = rand::rngs::OsRng;
         self.client
             .settle_vtxos(&mut rng, &outpoints, &[])
             .await
-            .map_err(|e| NetworkError::network(format!("refresh VTXOs: {e}")))?;
+            .map_err(|e| NetworkError::network(format!("renew VTXOs: {e}")))?;
         self.learn_batch_lifetime().await;
         if !expiring().await?.is_empty() {
             return Err(NetworkError::invalid(format!(
-                "the operator's batches expire before {deadline}, even refreshed"
+                "the operator's batches expire before {deadline}, even renewed"
             )));
         }
         Ok(())
@@ -680,7 +680,7 @@ impl ArkadeAdapter {
     /// Spendable coins worth `amount`, all from batches expiring no
     /// earlier than `deadline`, soonest first as the SDK picks them. An
     /// offchain send's outputs expire with its inputs' batch, and a claim
-    /// can land coins of a short-lived batch after the refresh, so the
+    /// can land coins of a short-lived batch after the renewal, so the
     /// SDK's own selection could fund a VHTLC that expires too early.
     async fn coins_lasting_until(
         &self,
@@ -1147,7 +1147,7 @@ impl ArkadeAdapter {
         )
         .map_err(|e| NetworkError::Network(format!("delete intent proof: {e}")))?;
         // An intent currently held by a batch is not queued and cannot be
-        // deleted until that batch finishes; retry for about one round.
+        // deleted until that batch finishes; retry for about one batch swap.
         let mut last = String::new();
         for attempt in 0..3 {
             match self
@@ -1331,7 +1331,7 @@ impl Network for ArkadeAdapter {
         let options = self.build_options_for_outgoing(&payment_hash, receiver, expiry)?;
         let _spending = self.spending.lock().await;
         let deadline = expiry.saturating_add(self.sweep_margin_secs);
-        self.refresh_vtxos_expiring_before(deadline).await?;
+        self.renew_vtxos_expiring_before(deadline).await?;
         let coins = self.coins_lasting_until(deadline, amount).await?;
         let address = self.script_for(&options)?.address();
         let txid = self
@@ -1503,7 +1503,7 @@ impl Network for ArkadeAdapter {
     }
 
     /// A quarter of the operator's batch lifetime, so coins get several
-    /// chances to be refreshed before they expire; every minute while an
+    /// chances to be renewed before they expire; every minute while an
     /// onchain claim is in progress, as each unroll step waits on a block.
     fn maintenance_interval(&self) -> Option<Duration> {
         if !self.claims.is_empty() {
@@ -1520,7 +1520,7 @@ impl Network for ArkadeAdapter {
     }
 
     /// Settle confirmed boarding deposits and recoverable VTXOs, and
-    /// refresh VTXOs past half their batch lifetime, so the wallet never
+    /// renew VTXOs past half their batch lifetime, so the wallet never
     /// holds coins the operator may sweep.
     async fn maintain(&self) -> Result<(), NetworkError> {
         self.step_claims().await;
@@ -1538,8 +1538,7 @@ impl Network for ArkadeAdapter {
             .unwrap_or_else(|e| e.into_inner())
             .unwrap_or(0);
         let horizon = (lifetime / 2).max(self.sweep_margin_secs * 2);
-        self.refresh_vtxos_expiring_before(unix_now() + horizon)
-            .await
+        self.renew_vtxos_expiring_before(unix_now() + horizon).await
     }
 }
 
