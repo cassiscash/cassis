@@ -909,6 +909,31 @@ impl ArkadeAdapter {
         Ok(res.txs.into_iter().next())
     }
 
+    /// The preimage of a VHTLC output claimed through a batch swap, from
+    /// the forfeit transaction that spent it, if the indexer serves it:
+    /// the claim leaf's condition or its final witness shows it.
+    async fn batch_claim_preimage(
+        &self,
+        outpoint: &VirtualTxOutPoint,
+        vhtlc: &VhtlcScript,
+    ) -> Option<[u8; 32]> {
+        let forfeit = outpoint.spent_by?;
+        let psbt = match self.virtual_tx_psbt(forfeit).await {
+            Ok(psbt) => psbt?,
+            Err(error) => {
+                debug!(parent: &self.span, "forfeit {forfeit}: {error}");
+                return None;
+            }
+        };
+        if let Ok(Some(preimage)) = preimage_from_psbt(&psbt) {
+            return Some(preimage);
+        }
+        psbt.inputs
+            .iter()
+            .filter_map(|input| input.final_script_witness.as_ref())
+            .find_map(|witness| preimage_from_witness(witness, vhtlc))
+    }
+
     /// Decode the `condition` unknown field on any PSBT input into a
     /// revealed preimage, mirroring the SDK's own extraction used by
     /// submarine swap bookkeeping.
@@ -1287,6 +1312,19 @@ impl Network for ArkadeAdapter {
                     None => {}
                 }
                 continue;
+            }
+            if outpoint.is_spent
+                && outpoint.ark_txid.is_none()
+                && let Some(commitment) = outpoint.settled_by
+            {
+                // Forfeited into a batch swap, which only the receiver's
+                // claim does: we never refund through one.
+                return match self.batch_claim_preimage(&outpoint, &vhtlc).await {
+                    Some(preimage) => Ok(OutgoingState::Claimed(Bytes32(preimage))),
+                    None => Err(NetworkError::network(format!(
+                        "claimed in batch {commitment}, but its preimage is not visible"
+                    ))),
+                };
             }
             let Some(txid) = outpoint.is_spent.then_some(outpoint.ark_txid).flatten() else {
                 continue;
