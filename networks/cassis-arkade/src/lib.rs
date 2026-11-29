@@ -1432,7 +1432,7 @@ impl Network for ArkadeAdapter {
         let tip_time = self.tip_time().await?;
         if u64::from(options.refund_locktime) > tip_time {
             return Err(NetworkError::network(format!(
-                "refund opens at {}, chain tip is at {tip_time}",
+                "refund opens at {}, the chain's median time past is {tip_time}",
                 options.refund_locktime
             )));
         }

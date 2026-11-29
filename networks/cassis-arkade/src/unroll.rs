@@ -260,7 +260,7 @@ impl ArkadeAdapter {
         let tip_time = self.tip_time().await?;
         if tip_time < opens_at {
             return Ok(ExitStep::Waiting(format!(
-                "{} spendable onchain from {opens_at}, chain tip is at {tip_time}",
+                "{} spendable onchain from {opens_at}, the chain's median time past is {tip_time}",
                 vtxo.outpoint
             )));
         }
