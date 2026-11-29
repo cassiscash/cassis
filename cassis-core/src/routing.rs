@@ -29,8 +29,10 @@ use tokio_with_wasm::alias as tokio;
 pub const ROUTE_ANNOUNCEMENT_KIND: u16 = 35515;
 
 /// Announcements older than this are ignored: their router is assumed
-/// offline. Routers republish well within it.
-pub const ANNOUNCEMENT_MAX_AGE_SECS: u64 = 24 * 60 * 60;
+/// offline. Routers republish every 3 h, so one missed republish is
+/// survived; the 5 minutes over cover the time a republish takes and
+/// clocks that differ a little.
+pub const ANNOUNCEMENT_MAX_AGE_SECS: u64 = 6 * 60 * 60 + 5 * 60;
 
 /// Extra seconds the payer adds to every delta, so each receiver still
 /// gets its full minimum after the time spent preparing, executing and
