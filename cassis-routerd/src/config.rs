@@ -22,7 +22,7 @@
 //! [[routes]]
 //! from = "cashu::mint.example"
 //! to = "lightning"
-//! fee_base_msat = 0                # else the default for `from`
+//! fee_base_msat = 0                # else the default for `to`
 //! fee_ppm = 500
 //! # incoming_delta_secs = 3600     # else what the two networks need
 //! # test_money = true
@@ -80,7 +80,7 @@ pub struct Config {
 pub struct RouteConfig {
     pub from: String,
     pub to: String,
-    /// The base fee of the hop, in msat; else the default for `from`
+    /// The base fee of the hop, in msat; else the default for `to`
     /// (see [`NetworkId::default_base_fee_msat`]).
     #[serde(default)]
     pub fee_base_msat: Option<u64>,
@@ -94,11 +94,11 @@ pub struct RouteConfig {
 }
 
 impl RouteConfig {
-    /// The configured base fee, else the default for the route's `from`
+    /// The configured base fee, else the default for the route's `to`
     /// network.
     pub fn base_fee_msat(&self) -> u64 {
         self.fee_base_msat.unwrap_or_else(|| {
-            NetworkId::parse(&self.from).map_or(0, |from| from.default_base_fee_msat())
+            NetworkId::parse(&self.to).map_or(0, |to| to.default_base_fee_msat())
         })
     }
 }
@@ -290,7 +290,7 @@ fn write_new(path: &Path) -> Result<(), String> {
 # [[routes]]
 # from = "cashu::mint.example"
 # to = "arkade"
-# fee_base_msat = 0                # else the default for `from`
+# fee_base_msat = 0                # else the default for `to`
 # fee_ppm = 500
 # test_money = true
 #

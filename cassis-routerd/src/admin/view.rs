@@ -98,7 +98,7 @@ pub fn new_drafts(config: &Config) -> Map<String, Value> {
     let mut ids = config.networks.keys();
     let from = ids.next().cloned().unwrap_or_default();
     let to = ids.next().cloned().unwrap_or_default();
-    let base = NetworkId::parse(&from).map_or(0, |id| id.default_base_fee_msat());
+    let base = NetworkId::parse(&to).map_or(0, |id| id.default_base_fee_msat());
     let mut drafts = Map::new();
     drafts.insert(
         "new_route".into(),

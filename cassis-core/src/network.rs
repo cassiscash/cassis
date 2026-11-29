@@ -238,8 +238,10 @@ impl NetworkId {
         }
     }
 
-    /// The base fee a hop receiving on this network charges by default,
-    /// in msat. The router's operator can override it per route.
+    /// The base fee a hop sending on this network charges by default,
+    /// in msat: what funding an HTLC here costs it, and refunding it if
+    /// the payment fails. The router's operator can override it per
+    /// route.
     pub fn default_base_fee_msat(&self) -> u64 {
         const SAT: u64 = 1000;
         match self.kind() {

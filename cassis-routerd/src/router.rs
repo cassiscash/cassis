@@ -63,7 +63,7 @@ impl RouteOffer {
     /// `from -> to` at the default fees, on the default relays.
     pub fn new(from: NetworkId, to: NetworkId) -> Self {
         Self {
-            fee_base_msat: from.default_base_fee_msat(),
+            fee_base_msat: to.default_base_fee_msat(),
             from,
             to,
             fee_ppm: 500,
