@@ -462,28 +462,13 @@ impl RouteAnnouncement {
     }
 }
 
-/// Most partial routes [`find_routes`] looks at, so a large graph
+/// Most partial routes a [`RouteSearch`] looks at, so a large graph
 /// cannot make it run for long.
 const MAX_ROUTE_EXPANSIONS: usize = 10_000;
 
 /// The `n` best chains of hops carrying `amount_msat` from `from` to
-/// `to`, best first. A single empty route when `from == to`.
-///
-/// "Best" counts both what the payment costs and how long it takes: a
-/// chain's cost is its amount plus its expected wait at
-/// [`WAIT_PENALTY_MSAT_PER_SEC`]. A slower hop therefore only wins when
-/// it saves at least that much per second of extra wait.
-///
-/// Hops in `skip_hops`, and every hop of the routers in
-/// `skip_routers` (e.g. ones that failed an earlier attempt), are left
-/// out as if never announced. So are hops that would forward less than
-/// their `min_htlc_msat`. No route passes a network or a router twice:
-/// a router can only hold one hop per payment hash.
-///
-/// Searches backwards from the destination, where the amount is known,
-/// so every hop's fee is computed on the amount it actually forwards.
-/// Adding a hop never makes a route cheaper or faster, so routes come
-/// out of the search in order of cost.
+/// `to`, best first. A single empty route when `from == to`. See
+/// [`RouteSearch`], which this runs for a single destination.
 pub fn find_routes(
     announcements: &[RouteAnnouncement],
     from: &NetworkId,
@@ -493,95 +478,225 @@ pub fn find_routes(
     skip_hops: &HashSet<HopId>,
     skip_routers: &HashSet<XOnlyPubKey>,
 ) -> Result<Vec<Vec<RouteAnnouncement>>, String> {
-    if from == to {
-        return Ok(vec![Vec::new()]);
-    }
-    let hops: Vec<&RouteAnnouncement> = announcements
+    let mut search = RouteSearch::new(
+        announcements.to_vec(),
+        from.clone(),
+        std::slice::from_ref(to),
+        amount_msat,
+    );
+    skip_hops
         .iter()
-        .filter(|hop| !skip_routers.contains(&hop.node_pubkey) && !skip_hops.contains(&hop.id()))
-        .collect();
-    /// The end of a route, from the network `at` to `to`: the amount
-    /// needed when entering `at`, its expected wait, and its hops
-    /// backwards.
-    struct Partial<'a> {
-        needed: u64,
-        wait_secs: u64,
-        at: &'a NetworkId,
-        hops: Vec<&'a RouteAnnouncement>,
-    }
-    let mut partials = vec![Partial {
-        needed: amount_msat,
-        wait_secs: 0,
-        at: to,
-        hops: Vec::new(),
-    }];
-    // Best first, then fewest hops, then first found.
-    let mut queue = BinaryHeap::from([Reverse((route_cost_msat(amount_msat, 0), 0, 0))]);
+        .cloned()
+        .for_each(|hop| search.skip_hop(hop));
+    skip_routers
+        .iter()
+        .for_each(|node| search.skip_router(*node));
     let mut routes = Vec::new();
-    // Whether a hop was left out only for the amount being too small.
-    let mut too_small = false;
-    let mut expansions = 0;
-    while let Some(Reverse((_, _, index))) = queue.pop() {
-        if routes.len() >= n || expansions >= MAX_ROUTE_EXPANSIONS {
-            break;
+    while routes.len() < n {
+        match search.next() {
+            Some((_, hops)) => routes.push(hops),
+            None if routes.is_empty() => return Err(search.none_left()),
+            None => break,
         }
-        expansions += 1;
-        let partial = &partials[index];
-        if partial.at == from {
-            routes.push(
-                partial
+    }
+    Ok(routes)
+}
+
+/// The chains of hops carrying an amount from one network to any of
+/// several, best first, found as they are asked for.
+///
+/// "Best" counts both what the payment costs and how long it takes: a
+/// chain's cost is its amount plus its expected wait at
+/// [`WAIT_PENALTY_MSAT_PER_SEC`]. A slower hop therefore only wins when
+/// it saves at least that much per second of extra wait. A destination
+/// that is the starting network is reached by an empty chain, which
+/// costs nothing and so comes first.
+///
+/// Skipped hops and routers (e.g. ones that failed an earlier attempt)
+/// are left out as if never announced, also when they are skipped after
+/// the search started. So are hops that would forward less than their
+/// `min_htlc_msat`. No route passes a network or a router twice: a
+/// router can only hold one hop per payment hash.
+///
+/// Searches backwards from the destinations, where the amount is known,
+/// so every hop's fee is computed on the amount it actually forwards.
+/// Adding a hop never makes a route cheaper or faster, so routes come
+/// out of the search in order of cost.
+pub struct RouteSearch {
+    announcements: Vec<RouteAnnouncement>,
+    from: NetworkId,
+    destinations: Vec<NetworkId>,
+    amount_msat: u64,
+    skip_hops: HashSet<HopId>,
+    skip_routers: HashSet<XOnlyPubKey>,
+    partials: Vec<Partial>,
+    /// Best first, then fewest hops, then first found.
+    queue: BinaryHeap<Reverse<(u64, usize, usize)>>,
+    /// Whether a hop was left out only for the amount being too small.
+    too_small: bool,
+    expansions: usize,
+}
+
+/// The end of a route, from the network `at` to destination
+/// `destination`: the amount needed when entering `at`, its expected
+/// wait, and its hops backwards, as indices of the announcements.
+struct Partial {
+    needed: u64,
+    wait_secs: u64,
+    at: NetworkId,
+    destination: usize,
+    hops: Vec<usize>,
+}
+
+impl RouteSearch {
+    /// A search over `announcements` for routes carrying `amount_msat`
+    /// from `from` to any of `destinations`.
+    pub fn new(
+        announcements: Vec<RouteAnnouncement>,
+        from: NetworkId,
+        destinations: &[NetworkId],
+        amount_msat: u64,
+    ) -> Self {
+        let mut destinations = destinations.to_vec();
+        let mut seen = HashSet::new();
+        destinations.retain(|to| seen.insert(to.clone()));
+        let partials: Vec<Partial> = destinations
+            .iter()
+            .enumerate()
+            .map(|(destination, to)| Partial {
+                needed: amount_msat,
+                wait_secs: 0,
+                at: to.clone(),
+                destination,
+                hops: Vec::new(),
+            })
+            .collect();
+        let cost = route_cost_msat(amount_msat, 0);
+        let queue = (0..partials.len())
+            .map(|index| Reverse((cost, 0, index)))
+            .collect();
+        Self {
+            announcements,
+            from,
+            destinations,
+            amount_msat,
+            skip_hops: HashSet::new(),
+            skip_routers: HashSet::new(),
+            partials,
+            queue,
+            too_small: false,
+            expansions: 0,
+        }
+    }
+
+    /// Leaves out `hop` from now on, also from routes already under way.
+    pub fn skip_hop(&mut self, hop: HopId) {
+        self.skip_hops.insert(hop);
+    }
+
+    /// Leaves out every hop of the router `node` from now on.
+    pub fn skip_router(&mut self, node: XOnlyPubKey) {
+        self.skip_routers.insert(node);
+    }
+
+    fn skipped(&self, hop: &RouteAnnouncement) -> bool {
+        self.skip_routers.contains(&hop.node_pubkey) || self.skip_hops.contains(&hop.id())
+    }
+
+    /// Why no route is left, once the search ended.
+    pub fn none_left(&self) -> String {
+        let to = self
+            .destinations
+            .iter()
+            .map(NetworkId::to_string)
+            .collect::<Vec<_>>()
+            .join(" or ");
+        if self.too_small {
+            format!(
+                "no route from {} to {to} for {} msat: some hops need more",
+                self.from, self.amount_msat
+            )
+        } else {
+            format!("no route from {} to {to}", self.from)
+        }
+    }
+}
+
+/// Routes, best first: the destination each reaches and its hops, from
+/// the first. Once it ends, [`RouteSearch::none_left`] says why.
+impl Iterator for RouteSearch {
+    type Item = (NetworkId, Vec<RouteAnnouncement>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while let Some(Reverse((_, _, index))) = self.queue.pop() {
+            if self.expansions >= MAX_ROUTE_EXPANSIONS {
+                self.queue.clear();
+                break;
+            }
+            self.expansions += 1;
+            let partial = &self.partials[index];
+            // A hop skipped since the partial was queued.
+            if partial
+                .hops
+                .iter()
+                .any(|&hop| self.skipped(&self.announcements[hop]))
+            {
+                continue;
+            }
+            if partial.at == self.from {
+                let hops = partial
                     .hops
                     .iter()
                     .rev()
-                    .map(|hop| (*hop).clone())
-                    .collect(),
-            );
-            continue;
-        }
-        let (needed, wait_secs, at) = (partial.needed, partial.wait_secs, partial.at);
-        let mut extended = Vec::new();
-        for hop in hops.iter().filter(|hop| hop.to == *at) {
-            let visited = hop.from == *to
-                || partial
-                    .hops
-                    .iter()
-                    .any(|h| h.from == hop.from || h.node_pubkey == hop.node_pubkey);
-            if visited {
-                continue;
+                    .map(|&hop| self.announcements[hop].clone())
+                    .collect();
+                return Some((self.destinations[partial.destination].clone(), hops));
             }
-            if needed < hop.min_htlc_msat {
-                too_small = true;
-                continue;
+            let to = &self.destinations[partial.destination];
+            let mut too_small = false;
+            let mut extended = Vec::new();
+            for (i, hop) in self.announcements.iter().enumerate() {
+                if hop.to != partial.at || self.skipped(hop) {
+                    continue;
+                }
+                let visited = hop.from == *to
+                    || partial.hops.iter().any(|&h| {
+                        let h = &self.announcements[h];
+                        h.from == hop.from || h.node_pubkey == hop.node_pubkey
+                    });
+                if visited {
+                    continue;
+                }
+                if partial.needed < hop.min_htlc_msat {
+                    too_small = true;
+                    continue;
+                }
+                let Some(upstream) = partial.needed.checked_add(hop.fee_msat(partial.needed))
+                else {
+                    continue;
+                };
+                let mut hops = partial.hops.clone();
+                hops.push(i);
+                extended.push(Partial {
+                    needed: upstream,
+                    wait_secs: partial.wait_secs.saturating_add(hop.expected_wait_secs()),
+                    at: hop.from.clone(),
+                    destination: partial.destination,
+                    hops,
+                });
             }
-            let Some(upstream) = needed.checked_add(hop.fee_msat(needed)) else {
-                continue;
-            };
-            let mut route = partial.hops.clone();
-            route.push(*hop);
-            extended.push(Partial {
-                needed: upstream,
-                wait_secs: wait_secs.saturating_add(hop.expected_wait_secs()),
-                at: &hop.from,
-                hops: route,
-            });
+            self.too_small |= too_small;
+            for partial in extended {
+                self.queue.push(Reverse((
+                    route_cost_msat(partial.needed, partial.wait_secs),
+                    partial.hops.len(),
+                    self.partials.len(),
+                )));
+                self.partials.push(partial);
+            }
         }
-        for partial in extended {
-            queue.push(Reverse((
-                route_cost_msat(partial.needed, partial.wait_secs),
-                partial.hops.len(),
-                partials.len(),
-            )));
-            partials.push(partial);
-        }
+        None
     }
-    if !routes.is_empty() || n == 0 {
-        return Ok(routes);
-    }
-    Err(if too_small {
-        format!("no route from {from} to {to} for {amount_msat} msat: some hops need more")
-    } else {
-        format!("no route from {from} to {to}")
-    })
 }
 
 /// Amounts and expiries of every leg of a route.
@@ -902,6 +1017,55 @@ mod tests {
             hop(3, "c", "d", 100, 0),
         ];
         assert_eq!(route(&graph, "a", "d").unwrap(), vec![1, 2, 3]);
+    }
+
+    /// The routers of what `search` finds next, by their key's first
+    /// byte, with the destination it reaches.
+    fn next_route(search: &mut RouteSearch) -> Option<(String, Vec<u8>)> {
+        search
+            .next()
+            .map(|(to, hops)| (to.0, hops.iter().map(|hop| hop.node_pubkey.0[0]).collect()))
+    }
+
+    #[test]
+    fn searches_every_destination_with_the_starting_network_first() {
+        let graph = [
+            hop(1, "cashu::a", "cashu::b", 100, 0),
+            hop(2, "cashu::a", "cashu::c", 1_000, 0),
+        ];
+        let destinations = ["cashu::c", "cashu::a", "cashu::b"].map(|n| NetworkId(n.into()));
+        let mut search = RouteSearch::new(
+            graph.to_vec(),
+            NetworkId("cashu::a".into()),
+            &destinations,
+            1_000_000,
+        );
+        assert_eq!(next_route(&mut search), Some(("cashu::a".into(), vec![])));
+        assert_eq!(next_route(&mut search), Some(("cashu::b".into(), vec![1])));
+        assert_eq!(next_route(&mut search), Some(("cashu::c".into(), vec![2])));
+        assert_eq!(next_route(&mut search), None);
+    }
+
+    #[test]
+    fn skipping_a_hop_drops_the_routes_already_under_way() {
+        let graph = [
+            hop(1, "cashu::a", "cashu::b", 100, 0),
+            hop(2, "cashu::b", "cashu::c", 100, 0),
+            hop(3, "cashu::a", "cashu::b", 200, 0),
+            hop(4, "cashu::a", "cashu::c", 10_000, 0),
+        ];
+        let mut search = RouteSearch::new(
+            graph.to_vec(),
+            NetworkId("cashu::a".into()),
+            &[NetworkId("cashu::c".into())],
+            1_000_000,
+        );
+        assert_eq!(next_route(&mut search).unwrap().1, vec![1, 2]);
+        // Without the skip, hops 3 and 2 would come next.
+        search.skip_hop(graph[1].id());
+        assert_eq!(next_route(&mut search).unwrap().1, vec![4]);
+        assert_eq!(next_route(&mut search), None);
+        assert_eq!(search.none_left(), "no route from cashu::a to cashu::c");
     }
 
     #[test]

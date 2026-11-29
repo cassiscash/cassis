@@ -41,7 +41,7 @@ pub use offline::{
 };
 pub use payee::{build_invoice, create_invoice};
 pub use payer::{
-    DEFAULT_MAX_ROUTES, FailedHop, HopError, PayFailure, PayPhase, PayReport, PayRoute,
+    DEFAULT_MAX_ROUTES, FailedHop, HopError, PayFailure, PayPhase, PayReport, PayRoute, RouteFinder,
 };
 pub use releaser::{PreimageReleaser, Released};
 pub use settle::{Outcome, settle_outgoing};

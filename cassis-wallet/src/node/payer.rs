@@ -7,7 +7,7 @@ use cassis_core::offline::endpoint_public_key;
 use cassis_core::protocol::{
     Commit, Discard, Execute, FailReason, Invoice, Prepare, PreparePayee, Request, Response, Settle,
 };
-use cassis_core::routing::{self, HopId, RouteAnnouncement, RoutePlan};
+use cassis_core::routing::{self, HopId, RouteAnnouncement, RoutePlan, RouteSearch};
 use cassis_core::transport::PeerAddr;
 use cassis_core::{Bytes32, OperationId, XOnlyPubKey, unix_now};
 use futures::future::join_all;
@@ -119,7 +119,7 @@ impl PayReport {
     }
 }
 
-/// A way to pay an invoice, as [`Node::find_routes`] finds them.
+/// A way to pay an invoice, as a [`RouteFinder`] finds them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PayRoute {
     /// The hops to the payee's network: none when it is paid directly.
@@ -194,64 +194,116 @@ fn direct_route(invoice: &Invoice, from: &NetworkId) -> Result<Option<PayRoute>,
     }))
 }
 
-/// The `n` best routes over `announcements` from `from` to any network
-/// of `invoice`, best first: fees and expected wait both count (see
-/// [`routing::find_routes`]). `Err` when there is none.
-fn invoice_routes(
-    invoice: &Invoice,
-    from: &NetworkId,
-    announcements: &[RouteAnnouncement],
-    n: usize,
-    skip_hops: &HashSet<HopId>,
-    skip_routers: &HashSet<XOnlyPubKey>,
-) -> Result<Vec<PayRoute>, String> {
-    let amount_msat = invoice.body.amount_msat;
-    let mut routes = Vec::new();
-    // Why no route was found to each network, or could not be planned.
-    let mut errors = Vec::new();
-    for entry in &invoice.body.networks {
-        let network = entry.target.network();
-        let found = match routing::find_routes(
-            announcements,
+/// The ways to pay an invoice from one network, best first, found as
+/// they are asked for: the direct one when the invoice accepts that
+/// network, then routes through the routers announced on nostr to the
+/// other networks it accepts. Fees and expected wait both count (see
+/// [`RouteSearch`]).
+///
+/// Announcements are fetched the first time a route past the direct
+/// one is asked for, and kept for the routes after it.
+pub struct RouteFinder {
+    invoice: Invoice,
+    from: NetworkId,
+    relays: Vec<String>,
+    /// Whether the direct route is yet to be asked for.
+    direct: bool,
+    search: Option<RouteSearch>,
+    skip_hops: HashSet<HopId>,
+    skip_routers: HashSet<XOnlyPubKey>,
+    /// Why routes the search found could not be planned.
+    errors: Vec<String>,
+}
+
+impl RouteFinder {
+    /// The ways to pay `invoice` from `from`, over the routers announced
+    /// on `relays`.
+    pub fn new(invoice: Invoice, from: NetworkId, relays: Vec<String>) -> Self {
+        Self {
+            invoice,
             from,
-            network,
-            amount_msat,
-            n,
-            skip_hops,
-            skip_routers,
-        ) {
-            Ok(found) => found,
-            Err(error) => {
-                errors.push(error);
-                continue;
-            }
-        };
-        for hops in found {
-            let delta = invoice.incoming_delta_for(network);
-            match routing::plan_route(&hops, amount_msat, delta, unix_now()) {
-                Ok(plan) => routes.push(PayRoute {
-                    hops,
-                    network: network.clone(),
-                    plan,
-                }),
-                Err(error) => errors.push(format!("route to {network}: {error}")),
-            }
+            relays,
+            direct: true,
+            search: None,
+            skip_hops: HashSet::new(),
+            skip_routers: HashSet::new(),
+            errors: Vec::new(),
         }
     }
-    routes.sort_by_key(|route| {
-        (
-            routing::route_cost_msat(route.cost_msat(), route.expected_wait_secs()),
-            route.hops.len(),
-        )
-    });
-    routes.truncate(n);
-    if routes.is_empty() && n > 0 {
-        return Err(match errors.as_slice() {
-            [error] => error.clone(),
-            _ => format!("no route from {from} to any network of the invoice"),
-        });
+
+    /// Leaves out routes over `hop` from now on.
+    pub fn skip_hop(&mut self, hop: HopId) {
+        if let Some(search) = &mut self.search {
+            search.skip_hop(hop.clone());
+        }
+        self.skip_hops.insert(hop);
     }
-    Ok(routes)
+
+    /// Leaves out routes over any hop of the router `node` from now on.
+    pub fn skip_router(&mut self, node: XOnlyPubKey) {
+        if let Some(search) = &mut self.search {
+            search.skip_router(node);
+        }
+        self.skip_routers.insert(node);
+    }
+
+    /// The next best way to pay the invoice. `Err` when there is no
+    /// other, saying why, or when the announcements could not be
+    /// fetched: asking again then fetches them again.
+    pub async fn next(&mut self) -> Result<PayRoute, String> {
+        let (invoice, from) = (&self.invoice, &self.from);
+        if std::mem::take(&mut self.direct)
+            && let Some(direct) = direct_route(invoice, from)?
+        {
+            return Ok(direct);
+        }
+        let search = match &mut self.search {
+            Some(search) => search,
+            None => {
+                let destinations: Vec<NetworkId> = invoice
+                    .body
+                    .networks
+                    .iter()
+                    .map(|entry| entry.target.network().clone())
+                    .filter(|network| network != from)
+                    .collect();
+                if destinations.is_empty() {
+                    return Err(format!("the invoice accepts no network but {from}"));
+                }
+                let announcements = routing::fetch_announcements(&self.relays).await?;
+                let mut search = RouteSearch::new(
+                    announcements,
+                    from.clone(),
+                    &destinations,
+                    invoice.body.amount_msat,
+                );
+                self.skip_hops
+                    .iter()
+                    .for_each(|hop| search.skip_hop(hop.clone()));
+                self.skip_routers
+                    .iter()
+                    .for_each(|node| search.skip_router(*node));
+                self.search.insert(search)
+            }
+        };
+        for (network, hops) in search.by_ref() {
+            let delta = invoice.incoming_delta_for(&network);
+            match routing::plan_route(&hops, invoice.body.amount_msat, delta, unix_now()) {
+                Ok(plan) => {
+                    return Ok(PayRoute {
+                        hops,
+                        network,
+                        plan,
+                    });
+                }
+                Err(error) => self.errors.push(format!("route to {network}: {error}")),
+            }
+        }
+        Err(match self.errors.as_slice() {
+            [error] => error.clone(),
+            _ => search.none_left(),
+        })
+    }
 }
 
 impl Node {
@@ -272,19 +324,15 @@ impl Node {
         if let Some(paid) = self.check_payable(invoice)? {
             return Ok(paid);
         }
-        if let Some(direct) = direct_route(invoice, from)? {
-            return self.pay_with_route(invoice, from, &direct).await;
-        }
-        // Every attempt routes over the same announcements.
-        let announcements = routing::fetch_announcements(relays).await?;
-        let mut skip = HashSet::new();
+        // Every attempt routes over the same announcements. A direct
+        // attempt fails at no hop, so it is the only one.
+        let mut routes = RouteFinder::new(invoice.clone(), from.clone(), relays.to_vec());
         let mut last: Option<PayReport> = None;
         for attempt in 1..=max_routes.max(1) {
-            let report =
-                match invoice_routes(invoice, from, &announcements, 1, &HashSet::new(), &skip) {
-                    Ok(routes) => self.pay_with_route(invoice, from, &routes[0]).await,
-                    Err(error) => Err(error),
-                };
+            let report = match routes.next().await {
+                Ok(route) => self.pay_with_route(invoice, from, &route).await,
+                Err(error) => Err(error),
+            };
             let report = match report {
                 Ok(report) => report,
                 // Typically no route is left once failed hops are
@@ -313,14 +361,14 @@ impl Node {
                 }
                 _ => return Ok(report),
             };
-            skip.insert(node);
+            routes.skip_router(node);
             last = Some(report);
         }
         Ok(last.expect("at least one attempt ran"))
     }
 
     /// Pay `invoice` from this node's `from` network over the best
-    /// of [`Node::find_routes`], skipping the routers in `skip`: a
+    /// route a [`RouteFinder`] finds, skipping the routers in `skip`: a
     /// caller whose attempt failed at a hop retries with that hop's
     /// [`FailedHop::node`] added. See [`Node::pay_with_route`].
     pub async fn pay(
@@ -333,39 +381,14 @@ impl Node {
         if let Some(paid) = self.check_payable(invoice)? {
             return Ok(paid);
         }
-        let routes = self
-            .find_routes(invoice, from, relays, 1, &HashSet::new(), skip)
-            .await?;
-        self.pay_with_route(invoice, from, &routes[0]).await
-    }
-
-    /// The `n` best ways to pay `invoice` from this node's `from`
-    /// network, best first: the direct one alone when the invoice
-    /// accepts `from`, else routes through the routers announced on
-    /// `relays` to any network it accepts. Fees and expected wait both
-    /// count (see [`routing::find_routes`]). Hops in `skip_hops` and
-    /// every hop of the routers in `skip_routers` are left out (see
-    /// [`routing::find_routes`]).
-    ///
-    /// `Err` when there is none, saying why.
-    pub async fn find_routes(
-        &self,
-        invoice: &Invoice,
-        from: &NetworkId,
-        relays: &[String],
-        n: usize,
-        skip_hops: &HashSet<HopId>,
-        skip_routers: &HashSet<XOnlyPubKey>,
-    ) -> Result<Vec<PayRoute>, String> {
-        if let Some(direct) = direct_route(invoice, from)? {
-            return Ok(vec![direct]);
-        }
-        let announcements = routing::fetch_announcements(relays).await?;
-        invoice_routes(invoice, from, &announcements, n, skip_hops, skip_routers)
+        let mut routes = RouteFinder::new(invoice.clone(), from.clone(), relays.to_vec());
+        skip.iter().for_each(|node| routes.skip_router(*node));
+        let route = routes.next().await?;
+        self.pay_with_route(invoice, from, &route).await
     }
 
     /// Pay `invoice` from this node's `from` network over `route`, as
-    /// [`Node::find_routes`] found it. Its legs are planned again from
+    /// a [`RouteFinder`] found it. Its legs are planned again from
     /// now, so the route can be paid a while after it was found.
     ///
     /// `Err` is a payment that could not start. Otherwise the report
