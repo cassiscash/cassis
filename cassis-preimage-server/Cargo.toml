@@ -1,6 +1,5 @@
 [package]
 name = "cassis-preimage-server"
-version.workspace = true
 edition.workspace = true
 
 [features]

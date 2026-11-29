@@ -1,6 +1,5 @@
 [package]
 name = "cassis-admin"
-version.workspace = true
 edition.workspace = true
 
 # The admin interface every Cassis daemon serves to hyperb renderers:

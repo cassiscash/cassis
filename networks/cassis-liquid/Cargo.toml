@@ -1,6 +1,5 @@
 [package]
 name = "cassis-liquid"
-version.workspace = true
 edition.workspace = true
 
 [features]

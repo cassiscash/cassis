@@ -1,6 +1,5 @@
 [package]
 name = "cassis-gateway"
-version.workspace = true
 edition.workspace = true
 
 [features]

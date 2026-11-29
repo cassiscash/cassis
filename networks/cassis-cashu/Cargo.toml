@@ -1,6 +1,5 @@
 [package]
 name = "cassis-cashu"
-version.workspace = true
 edition.workspace = true
 
 [dependencies]

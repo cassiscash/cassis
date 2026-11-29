@@ -1,6 +1,5 @@
 [package]
 name = "cassis-rootstock"
-version.workspace = true
 edition.workspace = true
 
 [dependencies]

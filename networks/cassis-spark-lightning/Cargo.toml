@@ -1,6 +1,5 @@
 [package]
 name = "cassis-spark-lightning"
-version.workspace = true
 edition.workspace = true
 
 [dependencies]

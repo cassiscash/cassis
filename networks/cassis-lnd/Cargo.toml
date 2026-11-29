@@ -1,6 +1,5 @@
 [package]
 name = "cassis-lnd"
-version.workspace = true
 edition.workspace = true
 
 [dependencies]

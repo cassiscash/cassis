@@ -1,6 +1,5 @@
 [package]
 name = "hyperb-cassis-wallet"
-version.workspace = true
 edition.workspace = true
 description = "A hyperb interface to manage Cassis wallets: add networks to a config file, see their funds, deposit and withdraw"
 

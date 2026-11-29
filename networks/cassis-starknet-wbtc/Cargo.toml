@@ -1,6 +1,5 @@
 [package]
 name = "cassis-starknet-wbtc"
-version.workspace = true
 edition.workspace = true
 
 [dependencies]

@@ -1,6 +1,5 @@
 [package]
 name = "cassis-wasm"
-version.workspace = true
 edition.workspace = true
 
 # Browser bindings for wallets: the iroh transport (cassis-hop requests

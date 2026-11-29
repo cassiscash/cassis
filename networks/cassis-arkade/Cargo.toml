@@ -1,6 +1,5 @@
 [package]
 name = "cassis-arkade"
-version.workspace = true
 edition.workspace = true
 
 [dependencies]

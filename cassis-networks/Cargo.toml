@@ -1,6 +1,5 @@
 [package]
 name = "cassis-networks"
-version.workspace = true
 edition.workspace = true
 
 # Opens the network adapters compiled in, one cargo feature per network,

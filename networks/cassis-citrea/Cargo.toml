@@ -1,6 +1,5 @@
 [package]
 name = "cassis-citrea"
-version.workspace = true
 edition.workspace = true
 
 [dependencies]

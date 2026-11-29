@@ -2711,7 +2711,7 @@ dependencies = [
 
 [[package]]
 name = "cassis-admin"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "axum 0.8.9",
  "base64 0.22.1",
@@ -2733,7 +2733,7 @@ dependencies = [
 
 [[package]]
 name = "cassis-arkade"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "ark-bdk-wallet",
  "ark-client",
@@ -2753,7 +2753,7 @@ dependencies = [
 
 [[package]]
 name = "cassis-bark-lightning"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "async-trait",
  "bark-bitcoin-ext",
@@ -2765,7 +2765,7 @@ dependencies = [
 
 [[package]]
 name = "cassis-bitcoin"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "async-trait",
  "bitcoin",
@@ -2777,7 +2777,7 @@ dependencies = [
 
 [[package]]
 name = "cassis-cashu"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2794,7 +2794,7 @@ dependencies = [
 
 [[package]]
 name = "cassis-citrea"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "alloy",
  "async-trait",
@@ -2807,7 +2807,7 @@ dependencies = [
 
 [[package]]
 name = "cassis-core"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2836,7 +2836,7 @@ dependencies = [
 
 [[package]]
 name = "cassis-fedimint"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2861,7 +2861,7 @@ dependencies = [
 
 [[package]]
 name = "cassis-gateway"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "async-trait",
  "cassis-admin",
@@ -2885,7 +2885,7 @@ dependencies = [
 
 [[package]]
 name = "cassis-liquid"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "async-trait",
  "cassis-core",
@@ -2905,7 +2905,7 @@ dependencies = [
 
 [[package]]
 name = "cassis-lnd"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2921,7 +2921,7 @@ dependencies = [
 
 [[package]]
 name = "cassis-networks"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "cassis-arkade",
  "cassis-bark-lightning",
@@ -2941,7 +2941,7 @@ dependencies = [
 
 [[package]]
 name = "cassis-preimage-server"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "cassis-admin",
  "cassis-core",
@@ -2965,7 +2965,7 @@ dependencies = [
 
 [[package]]
 name = "cassis-rootstock"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "alloy",
  "async-trait",
@@ -2977,7 +2977,7 @@ dependencies = [
 
 [[package]]
 name = "cassis-routerd"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "async-trait",
  "cassis-admin",
@@ -3003,7 +3003,7 @@ dependencies = [
 
 [[package]]
 name = "cassis-solana-wbtc"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3022,7 +3022,7 @@ dependencies = [
 
 [[package]]
 name = "cassis-spark-lightning"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "async-trait",
  "breez-sdk-spark",
@@ -3036,7 +3036,7 @@ dependencies = [
 
 [[package]]
 name = "cassis-starknet-wbtc"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "async-trait",
  "cassis-core",
@@ -3051,7 +3051,7 @@ dependencies = [
 
 [[package]]
 name = "cassis-wallet"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "async-trait",
  "cassis-core",
@@ -3075,7 +3075,7 @@ dependencies = [
 
 [[package]]
 name = "cassis-wasm"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "cassis-core",
  "futures",
@@ -6670,7 +6670,7 @@ dependencies = [
 
 [[package]]
 name = "hyperb-cassis-wallet"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "cassis-core",
  "cassis-networks",
