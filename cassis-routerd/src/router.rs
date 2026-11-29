@@ -28,6 +28,9 @@ const RESERVATION_TTL_SECS: u64 = 600;
 /// [`routing::ANNOUNCEMENT_MAX_AGE_SECS`].
 const ANNOUNCE_INTERVAL: Duration = Duration::from_secs(3 * 60 * 60);
 const SETTLE_INTERVAL: Duration = Duration::from_secs(10);
+/// A hop is only announced while its outgoing network can send this
+/// much: 5000 sat.
+const MIN_ANNOUNCED_SEND_MSAT: u64 = 5_000_000;
 
 /// Optional PREPARE veto: a rejection reason, or `None` to proceed.
 pub type PrepareVeto = Arc<dyn Fn(&Prepare) -> Option<String> + Send + Sync>;
@@ -220,8 +223,9 @@ impl Router {
             .clone()
     }
 
-    /// Publish the announcements of the hops routed now, and delete
-    /// this node's others from every relay that has them, as
+    /// Publish the announcements of the hops routed now whose outgoing
+    /// network can send [`MIN_ANNOUNCED_SEND_MSAT`], and delete this
+    /// node's others from every relay that has them, as
     /// [`Router::start_routing`] does every interval.
     pub async fn announce(&self) {
         let Some(policy) = self.routing() else {
@@ -251,6 +255,14 @@ impl Router {
                 );
                 continue;
             };
+            if let Err(error) = outgoing.can_send(MIN_ANNOUNCED_SEND_MSAT).await {
+                warn!(
+                    "not announcing {d_tag}: cannot send {} sat on {}: {error}",
+                    MIN_ANNOUNCED_SEND_MSAT / 1000,
+                    route.to
+                );
+                continue;
+            }
             let announcement = RouteAnnouncement {
                 node_pubkey: node.node_pubkey(),
                 iroh_peer_id: node.iroh_peer_id(),
