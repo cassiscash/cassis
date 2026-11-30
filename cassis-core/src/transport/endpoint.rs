@@ -70,6 +70,11 @@ impl Transport {
         self.endpoint.id().to_string()
     }
 
+    /// The endpoint's key: who peers see asking.
+    pub fn public_key(&self) -> PublicKey {
+        self.endpoint.id()
+    }
+
     /// The relay peers can reach this endpoint through, once known.
     pub async fn home_relay(&self) -> Option<String> {
         if tokio::time::timeout(Duration::from_secs(10), self.endpoint.online())

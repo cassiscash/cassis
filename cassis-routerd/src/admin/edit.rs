@@ -23,7 +23,7 @@ pub fn settings(doc: &mut DocumentMut, args: &Args) -> Result<(), String> {
 
 /// Adds `from -> to` if missing, at the default fees unless given.
 /// Fields: `fee_base_msat`, `fee_ppm`, `incoming_delta_secs`,
-/// `test_money`.
+/// `test_money`, `upfront`.
 pub fn route(
     doc: &mut DocumentMut,
     from: &NetworkId,
@@ -59,12 +59,10 @@ pub fn route(
         "incoming_delta_secs",
         args.number("incoming_delta_secs")?,
     )?;
-    if let Some(test_money) = args.flag("test_money")? {
-        put(
-            route,
-            "test_money",
-            test_money.filter(|b| *b).map(Value::from),
-        );
+    for key in ["test_money", "upfront"] {
+        if let Some(flag) = args.flag(key)? {
+            put(route, key, flag.filter(|b| *b).map(Value::from));
+        }
     }
     Ok(())
 }

@@ -22,7 +22,7 @@ by these keys.
 
 ## 2. Transport
 
-Peers talk over iroh with the ALPN `cassis-hop/10`. Each request is one
+Peers talk over iroh with the ALPN `cassis-hop/11`. Each request is one
 JSON message on its own stream, answered by exactly one response.
 
 A payment over a route of `n` routers runs:
@@ -44,6 +44,42 @@ becomes final; the payer repeats the same request until it gets the
 outcome.
 
 TODO: the exact JSON shape of each request and response.
+
+### 2.1 Upfront fees
+
+A router may announce an `upfront_fee_msat` tag on a route. It charges
+that fee from **credits** the payer holds with it, keyed by the iroh key
+the payer PREPAREs from, once for every hop it EXECUTEs, whatever comes
+of the payment. The fee is not part of the HTLC amounts.
+
+A PREPARE the router accepts answers with:
+
+- `target`: what the incoming HTLC locks to;
+- `upfront_fee_msat`: what EXECUTE will charge, at most the announced;
+- `upfront_credits_msat`: the payer's credits, bought less charged;
+- when the credits, less the fees the payer's other pending PREPAREs
+  hold, do not cover the fee: `upfront_payment_hash` and
+  `upfront_payment_metadata`. Otherwise the PREPARE holds the fee.
+
+EXECUTE charges the fee as it journals the hop, and fails without
+forwarding when the credits do not cover it.
+
+To buy credits the payer pays the router an invoice it builds itself:
+direct, unsigned, payable at the PREPARE `target` (any network but
+Lightning, whose targets are per payment), under `upfront_payment_hash`,
+for the amount it chooses, with the metadata
+
+```
+bytes16 "cassis/upfront/1"
+bytes32 nonce
+u64     amount msat     -- appended by the payer
+```
+
+of which the router hands out the first two fields. The preimage is
+`SHA-256("cassis/upfront/1" || nonce || secret)`, `secret` known to the
+router only, so the router keeps no record of the hashes it hands out.
+On COMMIT it derives the preimage, claims an HTLC of at least the
+amount, and credits the amount to the committing peer, once per hash.
 
 ## 3. Signatures
 

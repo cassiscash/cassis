@@ -4,8 +4,9 @@
 //! Routers announce every directed pair of networks they bridge as a
 //! kind-35515 event whose `d` tag is `<from>-><to>`. Payers fetch the
 //! recent ones, find the best chain of hops from their network to one
-//! the invoice accepts, counting both fees and how long each hop waits,
-//! and plan per-leg amounts and expiries.
+//! the invoice accepts, counting fees, upfront fees and how long each
+//! hop waits, leaving out hops that charge more than [`HopLimits`]
+//! allow, and plan per-leg amounts and expiries.
 //!
 //! Routers moving test money (test mints, signet, testnets...) add a
 //! [`TEST_MONEY_TAG`] tag, so explorers and payers can tell their
@@ -44,6 +45,11 @@ pub const DELTA_OVERSHOOT_SECS: u64 = 60;
 /// much per second of extra wait to make a slower route worth taking.
 pub const WAIT_PENALTY_MSAT_PER_SEC: u64 = 300;
 
+/// How much more than a fee taken in the HTLC an upfront fee weighs
+/// when choosing between routes, as a fraction: 1.2 times. It is paid
+/// ahead, from credits bought for it, and also for attempts that fail.
+pub const UPFRONT_FEE_WEIGHT: (u64, u64) = (6, 5);
+
 /// Relays route announcements are published to and fetched from.
 pub const DEFAULT_NOSTR_RELAYS: &[&str] = &["wss://nostr.wine"];
 
@@ -78,6 +84,11 @@ pub struct RouteAnnouncement {
     pub to: NetworkId,
     pub fee_base_msat: u64,
     pub fee_ppm: u64,
+    /// Charged from the payer's credits with the router for every hop it
+    /// EXECUTEs, whether the payment then succeeds or not; not part of
+    /// the HTLC amounts. See [`crate::protocol::Prepared`].
+    #[serde(default)]
+    pub upfront_fee_msat: u64,
     /// Minimum seconds the router needs between its outgoing and
     /// incoming expiry, all the slack it wants included. By default its
     /// incoming network's `Network::incoming_delta_secs` and its
@@ -96,9 +107,17 @@ pub struct RouteAnnouncement {
 }
 
 impl RouteAnnouncement {
-    /// Fee this hop charges for forwarding `amount_msat`.
+    /// Fee this hop charges for forwarding `amount_msat`, in the HTLC.
     pub fn fee_msat(&self, amount_msat: u64) -> u64 {
         fee_msat(self.fee_base_msat, self.fee_ppm, amount_msat)
+    }
+
+    /// The upfront fee as the route search weighs it: see
+    /// [`UPFRONT_FEE_WEIGHT`].
+    pub fn weighted_upfront_fee_msat(&self) -> u64 {
+        let (numerator, denominator) = UPFRONT_FEE_WEIGHT;
+        (self.upfront_fee_msat as u128 * numerator as u128 / denominator as u128)
+            .min(u64::MAX as u128) as u64
     }
 
     /// Expected seconds this hop adds to a payment: its outgoing HTLC is
@@ -152,6 +171,12 @@ impl RouteAnnouncement {
                 self.incoming_delta_secs.to_string(),
             ],
         ];
+        if self.upfront_fee_msat > 0 {
+            tags.push(vec![
+                "upfront_fee_msat".to_string(),
+                self.upfront_fee_msat.to_string(),
+            ]);
+        }
         if self.min_htlc_msat > 0 {
             tags.push(vec![
                 "min_htlc_msat".to_string(),
@@ -187,6 +212,7 @@ impl RouteAnnouncement {
             iroh_relay: iroh.get(2).filter(|relay| !relay.is_empty()).cloned(),
             fee_base_msat: number("fee_base_msat").unwrap_or(0),
             fee_ppm: number("fee_ppm").unwrap_or(0),
+            upfront_fee_msat: number("upfront_fee_msat").unwrap_or(0),
             incoming_delta_secs: number("incoming_delta_secs")
                 .filter(|delta| *delta > 0)
                 .unwrap_or_else(|| from.default_incoming_delta()),
@@ -442,6 +468,50 @@ pub async fn delete_announcements(
     accepted
 }
 
+/// Hops a payer leaves out of its routes for charging too much.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HopLimits {
+    /// Highest proportional fee, in ppm: 2% by default.
+    pub max_fee_ppm: u64,
+    /// Highest fixed fee, the base fee plus the upfront fee at
+    /// [`UPFRONT_FEE_WEIGHT`], as a multiple of the default base fee of
+    /// the hop's outgoing network ([`NetworkId::default_base_fee_msat`],
+    /// at least 1 sat): 3 by default.
+    pub max_fixed_fee_multiple: u64,
+}
+
+impl HopLimits {
+    /// Leaves out no hop.
+    pub const NONE: Self = Self {
+        max_fee_ppm: u64::MAX,
+        max_fixed_fee_multiple: u64::MAX,
+    };
+
+    /// The most fixed fee a hop sending on `to` may charge.
+    pub fn max_fixed_fee_msat(&self, to: &NetworkId) -> u64 {
+        to.default_base_fee_msat()
+            .max(1000)
+            .saturating_mul(self.max_fixed_fee_multiple)
+    }
+
+    /// Whether `hop` charges within these limits.
+    pub fn allow(&self, hop: &RouteAnnouncement) -> bool {
+        let fixed = hop
+            .fee_base_msat
+            .saturating_add(hop.weighted_upfront_fee_msat());
+        hop.fee_ppm <= self.max_fee_ppm && fixed <= self.max_fixed_fee_msat(&hop.to)
+    }
+}
+
+impl Default for HopLimits {
+    fn default() -> Self {
+        Self {
+            max_fee_ppm: 20_000,
+            max_fixed_fee_multiple: 3,
+        }
+    }
+}
+
 /// One announced hop: a router's route from one network to another.
 /// Routers announce each direction once, so this names the hop.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -506,7 +576,8 @@ pub fn find_routes(
 /// several, best first, found as they are asked for.
 ///
 /// "Best" counts both what the payment costs and how long it takes: a
-/// chain's cost is its amount plus its expected wait at
+/// chain's cost is its amount, plus its hops' upfront fees at
+/// [`UPFRONT_FEE_WEIGHT`], plus its expected wait at
 /// [`WAIT_PENALTY_MSAT_PER_SEC`]. A slower hop therefore only wins when
 /// it saves at least that much per second of extra wait. A destination
 /// that is the starting network is reached by an empty chain, which
@@ -515,7 +586,8 @@ pub fn find_routes(
 /// Skipped hops and routers (e.g. ones that failed an earlier attempt)
 /// are left out as if never announced, also when they are skipped after
 /// the search started. So are hops that would forward less than their
-/// `min_htlc_msat`. No route passes a network or a router twice: a
+/// `min_htlc_msat`, and those charging more than the search's
+/// [`HopLimits`] allow (none by default, see [`RouteSearch::limit`]). No route passes a network or a router twice: a
 /// router can only hold one hop per payment hash.
 ///
 /// Searches backwards from the destinations, where the amount is known,
@@ -529,20 +601,25 @@ pub struct RouteSearch {
     amount_msat: u64,
     skip_hops: HashSet<HopId>,
     skip_routers: HashSet<XOnlyPubKey>,
+    limits: HopLimits,
     partials: Vec<Partial>,
     /// Best first, then fewest hops, then first found.
     queue: BinaryHeap<Reverse<(u64, usize, usize)>>,
     /// Whether a hop was left out only for the amount being too small.
     too_small: bool,
+    /// Whether a hop was left out for charging more than the limits.
+    too_expensive: bool,
     expansions: usize,
 }
 
 /// The end of a route, from the network `at` to destination
 /// `destination`: the amount needed when entering `at`, its expected
-/// wait, and its hops backwards, as indices of the announcements.
+/// wait, its hops' weighted upfront fees, and its hops backwards, as
+/// indices of the announcements.
 struct Partial {
     needed: u64,
     wait_secs: u64,
+    upfront_msat: u64,
     at: NetworkId,
     destination: usize,
     hops: Vec<usize>,
@@ -566,6 +643,7 @@ impl RouteSearch {
             .map(|(destination, to)| Partial {
                 needed: amount_msat,
                 wait_secs: 0,
+                upfront_msat: 0,
                 at: to.clone(),
                 destination,
                 hops: Vec::new(),
@@ -582,11 +660,18 @@ impl RouteSearch {
             amount_msat,
             skip_hops: HashSet::new(),
             skip_routers: HashSet::new(),
+            limits: HopLimits::NONE,
             partials,
             queue,
             too_small: false,
+            too_expensive: false,
             expansions: 0,
         }
+    }
+
+    /// Leaves out the hops charging more than `limits` allow from now on.
+    pub fn limit(&mut self, limits: HopLimits) {
+        self.limits = limits;
     }
 
     /// Leaves out `hop` from now on, also from routes already under way.
@@ -600,7 +685,9 @@ impl RouteSearch {
     }
 
     fn skipped(&self, hop: &RouteAnnouncement) -> bool {
-        self.skip_routers.contains(&hop.node_pubkey) || self.skip_hops.contains(&hop.id())
+        self.skip_routers.contains(&hop.node_pubkey)
+            || self.skip_hops.contains(&hop.id())
+            || !self.limits.allow(hop)
     }
 
     /// Why no route is left, once the search ended.
@@ -615,6 +702,11 @@ impl RouteSearch {
             format!(
                 "no route from {} to {to} for {} msat: some hops need more",
                 self.from, self.amount_msat
+            )
+        } else if self.too_expensive {
+            format!(
+                "no route from {} to {to}: some hops charge more than allowed",
+                self.from
             )
         } else {
             format!("no route from {} to {to}", self.from)
@@ -654,9 +746,17 @@ impl Iterator for RouteSearch {
             }
             let to = &self.destinations[partial.destination];
             let mut too_small = false;
+            let mut too_expensive = false;
             let mut extended = Vec::new();
             for (i, hop) in self.announcements.iter().enumerate() {
-                if hop.to != partial.at || self.skipped(hop) {
+                if hop.to != partial.at {
+                    continue;
+                }
+                if !self.limits.allow(hop) {
+                    too_expensive = true;
+                    continue;
+                }
+                if self.skipped(hop) {
                     continue;
                 }
                 let visited = hop.from == *to
@@ -680,15 +780,20 @@ impl Iterator for RouteSearch {
                 extended.push(Partial {
                     needed: upstream,
                     wait_secs: partial.wait_secs.saturating_add(hop.expected_wait_secs()),
+                    upfront_msat: partial
+                        .upfront_msat
+                        .saturating_add(hop.weighted_upfront_fee_msat()),
                     at: hop.from.clone(),
                     destination: partial.destination,
                     hops,
                 });
             }
             self.too_small |= too_small;
+            self.too_expensive |= too_expensive;
             for partial in extended {
                 self.queue.push(Reverse((
-                    route_cost_msat(partial.needed, partial.wait_secs),
+                    route_cost_msat(partial.needed, partial.wait_secs)
+                        .saturating_add(partial.upfront_msat),
                     partial.hops.len(),
                     self.partials.len(),
                 )));
@@ -828,6 +933,7 @@ mod tests {
             to: NetworkId(to.into()),
             fee_base_msat,
             fee_ppm,
+            upfront_fee_msat: 0,
             incoming_delta_secs: 90,
             min_htlc_msat: 0,
             test_money: false,
@@ -879,12 +985,14 @@ mod tests {
     #[test]
     fn announcements_round_trip_through_events() {
         let key = ritualistic::SecretKey::generate();
-        for (test_money, min_htlc_msat) in [(false, 0), (true, 330_000)] {
+        for (test_money, min_htlc_msat, upfront_fee_msat) in [(false, 0, 0), (true, 330_000, 1000)]
+        {
             let announcement = RouteAnnouncement {
                 node_pubkey: key.pubkey(),
                 iroh_relay: Some("https://relay.example".into()),
                 test_money,
                 min_htlc_msat,
+                upfront_fee_msat,
                 ..hop(0, "cashu::mint.example", "liquid::testnet", 10, 20)
             };
             let event = announcement.to_event_template().finalize(&key);
@@ -1130,6 +1238,65 @@ mod tests {
             routes(&graph, "a", "d", 10, &HashSet::new(), &[]).unwrap(),
             vec![vec![1, 4]]
         );
+    }
+
+    /// An upfront fee weighs 1.2 times a fee taken in the HTLC: 1000
+    /// msat upfront loses to 1100 msat in the HTLC, but beats 1300.
+    #[test]
+    fn weighs_upfront_fees_a_fifth_more() {
+        let upfront = |node: u8| RouteAnnouncement {
+            upfront_fee_msat: 1000,
+            ..hop(node, "a", "b", 0, 0)
+        };
+        assert_eq!(upfront(1).weighted_upfront_fee_msat(), 1200);
+        let graph = [upfront(1), hop(2, "a", "b", 1100, 0)];
+        assert_eq!(route(&graph, "a", "b").unwrap(), vec![2]);
+        let graph = [upfront(1), hop(2, "a", "b", 1300, 0)];
+        assert_eq!(route(&graph, "a", "b").unwrap(), vec![1]);
+    }
+
+    #[test]
+    fn leaves_out_hops_charging_more_than_the_limits() {
+        let limits = HopLimits::default();
+        // 3 times cashu's default base fee of 1 sat.
+        assert_eq!(
+            limits.max_fixed_fee_msat(&NetworkId("cashu::b".into())),
+            3_000
+        );
+        // Networks whose default base fee is zero count 1 sat.
+        assert_eq!(
+            limits.max_fixed_fee_msat(&NetworkId("arkade".into())),
+            3_000
+        );
+        let graph = [
+            // 2% and 1 sat: allowed.
+            hop(1, "cashu::a", "cashu::b", 1_000, 20_000),
+            // Over 2%.
+            hop(2, "cashu::a", "cashu::b", 0, 20_001),
+            // 1 sat + 1.2 * 1.7 sat = 3.04 sat, over 3 sat.
+            RouteAnnouncement {
+                upfront_fee_msat: 1_700,
+                ..hop(3, "cashu::a", "cashu::b", 1_000, 0)
+            },
+            // 1 sat + 1.2 * 1.6 sat = 2.92 sat, within.
+            RouteAnnouncement {
+                upfront_fee_msat: 1_600,
+                ..hop(4, "cashu::a", "cashu::b", 1_000, 0)
+            },
+        ];
+        assert!(limits.allow(&graph[0]));
+        assert!(!limits.allow(&graph[1]));
+        assert!(!limits.allow(&graph[2]));
+        assert!(limits.allow(&graph[3]));
+        let mut search = RouteSearch::new(
+            graph[1..3].to_vec(),
+            NetworkId("cashu::a".into()),
+            &[NetworkId("cashu::b".into())],
+            1_000_000,
+        );
+        search.limit(limits);
+        assert_eq!(next_route(&mut search), None);
+        assert!(search.none_left().contains("charge more than allowed"));
     }
 
     #[test]

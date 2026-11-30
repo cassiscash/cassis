@@ -24,6 +24,7 @@
 //! to = "lightning"
 //! fee_base_msat = 0                # else the default for `to`
 //! fee_ppm = 500
+//! # upfront = true                 # charge the base fee from payers' upfront credits
 //! # incoming_delta_secs = 3600     # else what the two networks need
 //! # test_money = true
 //!
@@ -91,6 +92,10 @@ pub struct RouteConfig {
     /// Mark the route's announcement as test money.
     #[serde(default)]
     pub test_money: bool,
+    /// Charge the base fee from the payer's upfront credits, for every
+    /// hop EXECUTEd, instead of in the HTLC.
+    #[serde(default)]
+    pub upfront: bool,
 }
 
 impl RouteConfig {
@@ -219,6 +224,7 @@ impl Config {
                     incoming_delta_secs: route.incoming_delta_secs,
                     nostr_relays: self.nostr_relays.clone(),
                     test_money: route.test_money,
+                    upfront: route.upfront,
                 })
             })
             .collect::<Result<_, String>>()?;
@@ -292,6 +298,7 @@ fn write_new(path: &Path) -> Result<(), String> {
 # to = "arkade"
 # fee_base_msat = 0                # else the default for `to`
 # fee_ppm = 500
+# upfront = true                   # charge the base fee from payers' upfront credits
 # test_money = true
 #
 # The admin interface: open over HTTP on loopback, and over iroh to the

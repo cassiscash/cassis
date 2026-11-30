@@ -69,6 +69,20 @@ impl NodeKeys {
         hmac(&self.seed, b"cassis/preimage-server", None)
     }
 
+    /// Secret of the endpoint a node that does not serve pays from:
+    /// stable, so routers keep its upfront credits from one run to the
+    /// next, and distinct from [`NodeKeys::iroh`], so it can run next to
+    /// a serving node of the same wallet.
+    pub fn payer_endpoint_secret(&self) -> [u8; 32] {
+        hmac(&self.seed, b"cassis/payer", None)
+    }
+
+    /// Secret a router derives the preimages of upfront payments with
+    /// (see [`crate::protocol::UpfrontMetadata::preimage`]).
+    pub fn upfront_secret(&self) -> [u8; 32] {
+        hmac(&self.seed, b"cassis/upfront", None)
+    }
+
     /// Signing key of this node on `network`.
     pub fn network_secret(&self, network: &NetworkId) -> [u8; 32] {
         scalar(&self.seed, format!("cassis/network/{network}").as_bytes())

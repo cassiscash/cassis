@@ -3,6 +3,9 @@
 //!
 //! * **Payer** ([`Node::pay`]): finds a route, PREPAREs every hop, funds
 //!   the first HTLC, EXECUTEs the hops in order and COMMITs to the payee.
+//!   It keeps an assessment of every router it pays through
+//!   ([`RouterAssessment`](crate::db::RouterAssessment)), and buys the
+//!   upfront credits routers charge their upfront fees from.
 //! * **Payee**: on PREPARE checks it still expects the payment, on
 //!   COMMIT verifies the final HTLC and claims it.
 //!
@@ -16,6 +19,7 @@
 //! [`Transaction`](crate::db::Transaction) once the payee claims it, a
 //! refund once it expires.
 
+mod assessment;
 mod offline;
 mod payee;
 mod payer;
@@ -27,6 +31,7 @@ use crate::db::Db;
 use cassis_core::keys::NodeKeys;
 use cassis_core::network::{HtlcFunder, HtlcReceiver, Network, NetworkId};
 use cassis_core::protocol::{Request, Response};
+use cassis_core::routing::HopLimits;
 use cassis_core::transport::{Handler, Transport};
 use cassis_core::{Bytes32, XOnlyPubKey};
 use iroh_base::PublicKey;
@@ -64,7 +69,9 @@ pub struct NodeConfig {
     pub span: Span,
     /// Accept requests under the node's iroh identity: receive payments,
     /// and settle journaled HTLCs in the background. Without it the node
-    /// can only pay, from an ephemeral endpoint.
+    /// can only pay, from an endpoint of its own
+    /// ([`NodeKeys::payer_endpoint_secret`]), which routers know its
+    /// upfront credits by.
     pub serve: bool,
     /// How often to check the HTLCs this node funded: claim what the payee
     /// claimed, refund what expired. Defaults to
@@ -90,6 +97,8 @@ struct Inner {
     receivers: RwLock<HashMap<NetworkId, Arc<dyn HtlcReceiver>>>,
     /// Answers PREPARE and COMMIT for invoices the node has no record of.
     releaser: RwLock<Option<Arc<dyn PreimageReleaser>>>,
+    /// Hops left out of the routes this node pays over.
+    hop_limits: RwLock<HopLimits>,
     /// Answers PREPARE, EXECUTE, DISCARD and SETTLE, when routing.
     router: RwLock<Option<Handler>>,
     /// Keys of records some task is currently acting on; others skip
@@ -107,7 +116,10 @@ impl Node {
         config: NodeConfig,
         networks: Vec<Arc<dyn Network>>,
     ) -> Result<Self, String> {
-        let transport = Transport::bind(config.serve.then_some(config.keys.iroh)).await?;
+        let transport = match config.serve {
+            true => Transport::bind(Some(config.keys.iroh)).await?,
+            false => Transport::bind_client(config.keys.payer_endpoint_secret()).await?,
+        };
         let settle_interval = config.settle_interval;
         let node = Self(Arc::new(Inner {
             keys: config.keys,
@@ -123,6 +135,7 @@ impl Node {
             funders: Default::default(),
             receivers: Default::default(),
             releaser: RwLock::new(None),
+            hop_limits: RwLock::new(HopLimits::default()),
             router: RwLock::new(None),
             busy: Default::default(),
             commits: Default::default(),
@@ -255,6 +268,17 @@ impl Node {
         *self.0.releaser.write().unwrap_or_else(|e| e.into_inner()) = Some(releaser);
     }
 
+    /// Leave the hops that charge more than `limits` allow out of the
+    /// routes this node pays over, instead of the
+    /// [`HopLimits::default`].
+    pub fn set_hop_limits(&self, limits: HopLimits) {
+        *self.0.hop_limits.write().unwrap_or_else(|e| e.into_inner()) = limits;
+    }
+
+    pub fn hop_limits(&self) -> HopLimits {
+        *self.0.hop_limits.read().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn preimage_releaser(&self) -> Option<Arc<dyn PreimageReleaser>> {
         self.0
             .releaser
@@ -311,7 +335,7 @@ impl Node {
             Request::PreparePayee(prepare) => {
                 Response::PayeePrepared(self.prepare_payee(prepare).await)
             }
-            Request::Commit(commit) => self.commit(commit).await,
+            Request::Commit(commit) => self.commit(commit, peer).await,
             Request::Prepare(_)
             | Request::Execute(_)
             | Request::Discard(_)

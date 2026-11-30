@@ -90,6 +90,7 @@ fn route_values(route: &RouteConfig) -> Value {
         "fee_ppm": route.fee_ppm,
         "incoming_delta_secs": route.incoming_delta_secs,
         "test_money": route.test_money,
+        "upfront": route.upfront,
     })
 }
 
@@ -108,6 +109,7 @@ pub fn new_drafts(config: &Config) -> Map<String, Value> {
             "fee_base_msat": base,
             "fee_ppm": 500,
             "test_money": false,
+            "upfront": false,
         }),
     );
     drafts
@@ -241,6 +243,7 @@ fn routes(ctx: &Context) -> Node {
                     &d("incoming_delta_secs"),
                 )
                 .placeholder("what the networks need"),
+                upfront(&el(""), &d("")),
                 test_money(&el(""), &d("")),
                 row(el("actions")).children([
                     submit(
@@ -278,6 +281,7 @@ fn routes(ctx: &Context) -> Node {
                     .options(networks),
             ]),
             fees("route/new/", "d.new_route."),
+            upfront("route/new/", "d.new_route."),
             test_money("route/new/", "d.new_route."),
             submit(
                 "route/new/add",
@@ -312,6 +316,13 @@ fn fees(el: &str, d: &str) -> Node {
             &format!("{d}fee_ppm"),
         ),
     ])
+}
+
+/// A route's switch to charge its base fee upfront, like [`fees`].
+fn upfront(el: &str, d: &str) -> Node {
+    checkbox(format!("{el}upfront"))
+        .label("Upfront: charge the base fee from payers' upfront credits")
+        .bind(format!("{d}upfront"))
 }
 
 /// A route's test money switch, like [`fees`].

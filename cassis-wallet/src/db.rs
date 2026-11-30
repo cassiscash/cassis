@@ -7,6 +7,9 @@
 //!   refunded yet.
 //! * [`FullDelegation`]s: the gateways it lets issue invoices in its
 //!   name, whose preimage servers it asks for payments to claim.
+//! * [`RouterAssessment`]s: how each router it paid through behaved,
+//!   the upfront credits it expects to hold there, and whether it is
+//!   blacklisted.
 
 pub use db_schema::*;
 
@@ -203,6 +206,88 @@ pub mod db_schema {
         pub preimage_server_relay: Option<String>,
         pub authorization: StoredPayeeGatewayReceiveAuthorization,
         pub created_at: u64,
+    }
+
+    /// One hop a router was asked for, as this wallet saw it.
+    #[embed]
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct RoutedPayment {
+        pub payment_hash: [u8; 32],
+        /// What the router was to receive, and to forward.
+        pub amount_msat: u64,
+        pub outgoing_amount_msat: u64,
+        pub incoming_network: String,
+        pub outgoing_network: String,
+        /// Why it failed; `None` for a success.
+        pub error: Option<String>,
+        pub at: u64,
+    }
+
+    /// Credits this wallet bought from a router.
+    #[embed]
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct UpfrontPaymentRecord {
+        pub payment_hash: [u8; 32],
+        pub amount_msat: u64,
+        /// Where it was paid from.
+        pub network: String,
+        pub at: u64,
+    }
+
+    /// The credits this wallet expects to hold with a router under one
+    /// of its endpoint keys: routers keep them by the key that PREPAREs.
+    #[embed]
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct UpfrontAccount {
+        /// Iroh key.
+        pub payer: [u8; 32],
+        pub expected_msat: u64,
+    }
+
+    /// A time the router reported other credits than expected, within
+    /// one upfront fee, and the wallet took its word for it.
+    #[embed]
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct BalanceTweak {
+        /// Iroh key.
+        pub payer: [u8; 32],
+        pub expected_msat: u64,
+        pub reported_msat: u64,
+        /// [`RouterAssessment::executed_attempts`] at the time.
+        pub executed_attempts: u64,
+        pub at: u64,
+    }
+
+    /// A time the wallet stopped routing through the router.
+    #[embed]
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Blacklisting {
+        pub reason: String,
+        pub at: u64,
+        pub until: u64,
+    }
+
+    /// How a router this wallet paid through behaved, by its node key.
+    /// Every list keeps the last 20 events, oldest first.
+    #[entity]
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct RouterAssessment {
+        /// Node key (x-only), as it announces its routes.
+        #[id([u8; 32])]
+        pub router: RouterKey,
+        pub successes: Vec<RoutedPayment>,
+        /// It refused PREPARE, or did not answer it.
+        pub prepare_failures: Vec<RoutedPayment>,
+        /// It failed to forward once EXECUTEd.
+        pub execute_failures: Vec<RoutedPayment>,
+        pub upfront_payments: Vec<UpfrontPaymentRecord>,
+        pub accounts: Vec<UpfrontAccount>,
+        pub balance_tweaks: Vec<BalanceTweak>,
+        /// Left out of routes until then.
+        pub blacklisted_until: Option<u64>,
+        pub blacklistings: Vec<Blacklisting>,
+        /// Attempts that EXECUTEd the router, ever.
+        pub executed_attempts: u64,
     }
 }
 

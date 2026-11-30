@@ -17,6 +17,14 @@
 //!
 //! **DISCARD** releases PREPARE reservations of an aborted attempt.
 //!
+//! A router may charge an upfront fee (see
+//! [`RouteAnnouncement::upfront_fee_msat`](crate::routing::RouteAnnouncement::upfront_fee_msat))
+//! from credits the payer holds with it, for every hop it EXECUTEs,
+//! whether the payment then succeeds or not. PREPARE answers with the
+//! payer's credits ([`Prepared`]) and, when they fall short, with what
+//! adding to them takes: the payer pays the router an invoice it builds
+//! itself from an [`UpfrontMetadata`] and its hash.
+//!
 //! Every request is one JSON message on its own stream, answered by
 //! exactly one [`Response`]. EXECUTE and COMMIT may have to wait for
 //! their incoming HTLC to become final (a confirmation, say): they then
@@ -38,7 +46,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::fmt;
 
 /// Protocol identifier negotiated on every connection.
-pub const ALPN: &[u8] = b"cassis-hop/10";
+pub const ALPN: &[u8] = b"cassis-hop/11";
 
 /// Most bytes [`Metadata`] may hold.
 pub const MAX_METADATA_BYTES: usize = 128 * 1024;
@@ -863,6 +871,114 @@ pub struct Prepare {
     pub outgoing_expiry: u64,
 }
 
+/// A router's answer to a [`Prepare`] it accepts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Prepared {
+    /// What the hop's incoming HTLC must be locked to.
+    pub target: InvoiceTarget,
+    /// The upfront fee EXECUTE charges for the hop, in msat.
+    pub upfront_fee_msat: u64,
+    /// The payer's credits with the router, in msat: what it bought,
+    /// less what the hops it EXECUTEd were charged. The PREPAREs still
+    /// waiting for their EXECUTE hold their upfront fee out of them
+    /// without changing this figure.
+    pub upfront_credits_msat: u64,
+    /// When the credits left over by the other PREPAREs' holds do not
+    /// cover the upfront fee: the hash to pay the router under to add
+    /// to them, with [`Prepared::upfront_payment_metadata`]. The hop
+    /// is reserved anyway, but its EXECUTE fails unless the credits
+    /// cover it by then.
+    pub upfront_payment_hash: Option<Bytes32>,
+    /// An [`UpfrontMetadata`] without its amount, whose preimage hashes
+    /// to [`Prepared::upfront_payment_hash`].
+    pub upfront_payment_metadata: Option<Metadata>,
+}
+
+impl Prepared {
+    /// What to pay the router to add `amount_msat` to the payer's
+    /// credits: the payment hash, and the metadata of the invoice the
+    /// payer builds for it.
+    pub fn upfront_payment(&self, amount_msat: u64) -> Result<(Bytes32, Metadata), String> {
+        let (Some(hash), Some(metadata)) =
+            (self.upfront_payment_hash, &self.upfront_payment_metadata)
+        else {
+            return Err("the router named no upfront payment".into());
+        };
+        let issued = UpfrontMetadata::decode(metadata.as_bytes())
+            .ok_or("the router's upfront payment metadata is not one")?;
+        Ok((
+            hash,
+            UpfrontMetadata {
+                amount_msat: Some(amount_msat),
+                ..issued
+            }
+            .encode(),
+        ))
+    }
+}
+
+/// Bytes the metadata of an upfront payment starts with.
+pub const UPFRONT_METADATA_MAGIC: &[u8; 16] = b"cassis/upfront/1";
+
+/// The metadata of an invoice paying a router to add to the payer's
+/// credits: [`UPFRONT_METADATA_MAGIC`], a random nonce, and the amount
+/// the payer chose, as a big-endian `u64`, which the router hands out
+/// without (see [`Prepared`]). The preimage is the SHA-256 of the magic,
+/// the nonce and a secret only the router holds, so the router needs
+/// no record of the hashes it hands out, and tells an upfront payment
+/// from any other by its metadata alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UpfrontMetadata {
+    pub nonce: Bytes32,
+    pub amount_msat: Option<u64>,
+}
+
+impl UpfrontMetadata {
+    /// A fresh nonce, without an amount yet.
+    pub fn random() -> Self {
+        Self {
+            nonce: Bytes32::random(),
+            amount_msat: None,
+        }
+    }
+
+    pub fn encode(&self) -> Metadata {
+        let mut bytes = UPFRONT_METADATA_MAGIC.to_vec();
+        bytes.extend_from_slice(&self.nonce.0);
+        if let Some(amount) = self.amount_msat {
+            bytes.extend_from_slice(&amount.to_be_bytes());
+        }
+        Metadata::new(bytes).expect("upfront metadata is short")
+    }
+
+    /// `None` when `bytes` are not upfront metadata.
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let rest = bytes.strip_prefix(UPFRONT_METADATA_MAGIC.as_slice())?;
+        let (nonce, amount) = rest.split_first_chunk::<32>()?;
+        let amount_msat = match amount.len() {
+            0 => None,
+            8 => Some(u64::from_be_bytes(amount.try_into().expect("8 bytes"))),
+            _ => return None,
+        };
+        Some(Self {
+            nonce: Bytes32(*nonce),
+            amount_msat,
+        })
+    }
+
+    /// The preimage of the payment, which only the holder of `secret`
+    /// can work out. The amount is not covered: the hash is handed out
+    /// before the payer chooses it.
+    pub fn preimage(&self, secret: &[u8; 32]) -> Bytes32 {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(UPFRONT_METADATA_MAGIC);
+        hasher.update(self.nonce.0);
+        hasher.update(secret);
+        Bytes32(hasher.finalize().into())
+    }
+}
+
 /// The incoming HTLC of a prepared hop is funded: verify it and fund
 /// the outgoing HTLC to `outgoing_target` (the next hop's PREPARE
 /// answer, or the payee's invoice target).
@@ -1073,9 +1189,9 @@ impl std::fmt::Display for FailReason {
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Response {
-    /// Target to lock the hop's incoming HTLC to, or why the hop
-    /// refuses.
-    Prepared(Result<InvoiceTarget, String>),
+    /// Target to lock the hop's incoming HTLC to, with the payer's
+    /// upfront credits, or why the hop refuses.
+    Prepared(Result<Prepared, String>),
     /// The payee expects the announced HTLC, or why it refuses.
     PayeePrepared(Result<(), String>),
     /// Descriptor of the hop's freshly funded outgoing HTLC.
@@ -1102,6 +1218,34 @@ pub enum Response {
 mod tests {
     use super::*;
     use crate::offline::{GatewayMetadata, GatewayTerms};
+
+    #[test]
+    fn upfront_metadata_round_trips_with_and_without_its_amount() {
+        let issued = UpfrontMetadata::random();
+        let encoded = issued.encode();
+        assert_eq!(UpfrontMetadata::decode(encoded.as_bytes()), Some(issued));
+        let prepared = Prepared {
+            target: InvoiceTarget::Lightning {
+                network: NetworkId("lightning".into()),
+                invoice: "lnbc...".into(),
+            },
+            upfront_fee_msat: 1_000,
+            upfront_credits_msat: 0,
+            upfront_payment_hash: Some(issued.preimage(&[9; 32]).sha256()),
+            upfront_payment_metadata: Some(encoded),
+        };
+        let (hash, paid) = prepared.upfront_payment(20_000).unwrap();
+        let paid = UpfrontMetadata::decode(paid.as_bytes()).unwrap();
+        assert_eq!(paid.amount_msat, Some(20_000));
+        // The amount does not change the preimage.
+        assert_eq!(paid.preimage(&[9; 32]).sha256(), hash);
+        assert_ne!(paid.preimage(&[8; 32]).sha256(), hash);
+        assert_eq!(UpfrontMetadata::decode(b"order 42"), None);
+        assert_eq!(
+            UpfrontMetadata::decode(&paid.encode().as_bytes()[..50]),
+            None
+        );
+    }
 
     #[test]
     fn requests_round_trip_through_json() {

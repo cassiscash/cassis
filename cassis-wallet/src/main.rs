@@ -560,6 +560,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                 vec![sender],
             )
             .await?;
+            node.set_hop_limits(home.config.payer.hop_limits());
             let report = node
                 .pay_retrying(&invoice, &from, &relays, max_routes)
                 .await;
@@ -721,7 +722,7 @@ async fn serve(home: &Home, span: &Span) -> Result<Node, String> {
     if networks.is_empty() {
         return Err("no networks enabled; see `cassis-wallet enable`".into());
     }
-    Node::start(
+    let node = Node::start(
         NodeConfig {
             keys: home.keys.clone(),
             db: home.db.clone(),
@@ -731,7 +732,9 @@ async fn serve(home: &Home, span: &Span) -> Result<Node, String> {
         },
         networks,
     )
-    .await
+    .await?;
+    node.set_hop_limits(home.config.payer.hop_limits());
+    Ok(node)
 }
 
 fn print_invoice(invoice: &Invoice) -> Result<(), String> {

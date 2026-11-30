@@ -246,12 +246,13 @@ impl NetworkId {
         const SAT: u64 = 1000;
         match self.kind() {
             "bitcoin" => 500 * SAT,
-            "liquid" => 2 * SAT,
+            "liquid" => 54 * SAT,
             "rootstock" => 100 * SAT,
             "citrea" => 20 * SAT,
             "starknet-wbtc" | "solana-wbtc" => 50 * SAT,
             "lightning" => 2 * SAT,
-            "cashu" | "fedimint" | "arkade" => 0,
+            "cashu" => SAT,
+            "fedimint" | "arkade" => 0,
             _ => 0,
         }
     }
@@ -1139,9 +1140,9 @@ mod tests {
     fn default_base_fee_uses_the_kind() {
         let fee = |id: &str| NetworkId(id.into()).default_base_fee_msat();
         assert_eq!(fee("bitcoin"), 500_000);
-        assert_eq!(fee("liquid::testnet"), 2_000);
+        assert_eq!(fee("liquid::testnet"), 54_000);
         assert_eq!(fee("rootstock"), 100_000);
-        assert_eq!(fee("cashu::localhost"), 0);
+        assert_eq!(fee("cashu::localhost"), 1_000);
         assert_eq!(fee("lightning"), 2_000);
         assert_eq!(fee("fedimint::fed1q"), 0);
         assert_eq!(fee("arkade::mutinynet"), 0);
