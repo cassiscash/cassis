@@ -495,9 +495,9 @@ impl Node {
         let (replies, payee_reply) = futures::join!(
             join_all(hops.iter().map(|hop| async move {
                 let prepare = Request::Prepare(hop.prepare.clone());
-                self.0.transport.request(&hop.peer, &prepare).await
+                self.request(&hop.peer, &prepare).await
             })),
-            self.0.transport.request(&payee, &payee_prepare),
+            self.request(&payee, &payee_prepare),
         );
         let mut targets = Vec::with_capacity(hops.len() + 1);
         for (i, reply) in replies.into_iter().enumerate() {
@@ -669,16 +669,16 @@ impl Node {
         // the preimage downstream. They are told in the background: the
         // payment is done once the payee answered with the preimage, and
         // a slow hop must not hold up the payer or its journal.
-        let transport = self.0.transport.clone();
+        let node = self.clone();
         self.spawn(async move {
             join_all(hops.iter().map(|hop| {
                 let settle = Request::Settle(Settle {
                     operation_id: hop.prepare.operation_id,
                     preimage,
                 });
-                let (transport, peer) = (transport.clone(), hop.peer.clone());
+                let (node, peer) = (node.clone(), hop.peer.clone());
                 async move {
-                    if let Err(error) = transport.request(&peer, &settle).await {
+                    if let Err(error) = node.request(&peer, &settle).await {
                         warn!("could not tell a hop the preimage: {error}");
                     }
                 }
@@ -770,7 +770,7 @@ impl Node {
     ) -> Result<Response, String> {
         let mut accepted = false;
         loop {
-            match self.0.transport.request(peer, request).await {
+            match self.request(peer, request).await {
                 Ok(Response::Pending) => accepted = true,
                 Err(error) if accepted => warn!("asking {} again: {error}", peer.id),
                 other => return other,
@@ -789,7 +789,7 @@ impl Node {
                 operation_id: hop.prepare.operation_id,
             });
             async move {
-                let _ = self.0.transport.request(&hop.peer, &discard).await;
+                let _ = self.request(&hop.peer, &discard).await;
             }
         }))
         .await;

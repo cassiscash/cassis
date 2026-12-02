@@ -644,7 +644,7 @@ async fn gateway_issues_invoices_for_an_offline_payee() {
 
     // Anyone asks the gateway for an invoice paying the payee, which
     // stays offline.
-    let asker = Transport::bind(None).await.unwrap();
+    let asker = Transport::bind_client([9; 32]).await.unwrap();
     let ask = |amount_msat| {
         Request::GatewayInvoiceFor(GatewayInvoiceFor {
             payee: payee.key(),

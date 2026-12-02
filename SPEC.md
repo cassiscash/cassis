@@ -20,6 +20,14 @@ Every party is identified by its iroh endpoint key, an Ed25519 public
 key (32 bytes). All Cassis signatures are Ed25519 signatures (64 bytes)
 by these keys.
 
+A party receives and serves (`cop:` URIs included) at one stable key,
+its receiver key, which its invoices name. It talks to every other party
+from a key of its own for that party, the same each time, so no two
+parties can link it, and no party links it to its receiver key unless it
+is given an invoice. No key is ephemeral. A router holds a reservation
+for the key that PREPAREd it, so a payer talks to each router from the
+same key for the whole payment.
+
 ## 2. Transport
 
 Peers talk over iroh with the ALPN `cassis-hop/10`. Each request is one

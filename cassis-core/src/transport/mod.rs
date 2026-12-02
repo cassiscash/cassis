@@ -12,7 +12,7 @@ use iroh_base::PublicKey;
 mod endpoint;
 
 #[cfg(feature = "node")]
-pub use endpoint::{Handler, Transport};
+pub use endpoint::{ConnectionHandler, Handler, Transport};
 
 /// Where to reach a peer: its iroh endpoint id plus, optionally, its
 /// home relay.

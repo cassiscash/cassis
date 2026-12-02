@@ -15,8 +15,7 @@ use cassis_wallet::db::{InvoiceHash, InvoiceState};
 use hypereffect::message::{encode_line, parse_line};
 use hypereffect::vtree::{self, button, card, column, input, list, notice, text};
 use hypereffect::{Action, Handler, Metadata, RendererMessage, ServerMessage, json};
-use iroh::endpoint::{RecvStream, SendStream, presets};
-use iroh::{Endpoint, SecretKey};
+use iroh::endpoint::{RecvStream, SendStream};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -47,13 +46,9 @@ struct Order {
 
 type Orders = Arc<Mutex<HashMap<(String, String), Arc<Mutex<Order>>>>>;
 
-pub async fn run(node: Node, secret: [u8; 32], name: &str) -> Result<(), String> {
-    let endpoint = Endpoint::builder(presets::N0)
-        .secret_key(SecretKey::from(secret))
-        .alpns(vec![ALPN.to_vec()])
-        .bind()
-        .await
-        .map_err(|e| format!("bind iroh endpoint: {e}"))?;
+/// Serve orders on `node`'s receiver endpoint until Ctrl-C.
+pub async fn run(node: Node, name: &str) -> Result<(), String> {
+    let endpoint = node.transport().endpoint().clone();
     let _ = tokio::time::timeout(Duration::from_secs(10), endpoint.online()).await;
     let mut uri = format!("cop://{}", endpoint.id());
     if let Some(relay) = endpoint.addr().relay_urls().next() {
@@ -65,29 +60,23 @@ pub async fn run(node: Node, secret: [u8; 32], name: &str) -> Result<(), String>
 
     let orders: Orders = Default::default();
     let name: Arc<str> = name.into();
-    loop {
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => break,
-            incoming = endpoint.accept() => {
-                let Some(incoming) = incoming else { break };
-                let node = node.clone();
-                let orders = orders.clone();
-                let name = name.clone();
-                tokio::spawn(async move {
-                    let connection = match incoming.await {
-                        Ok(connection) => connection,
-                        Err(error) => return warn!("order connection failed: {error}"),
-                    };
-                    let Ok((send, recv)) = connection.accept_bi().await else { return };
-                    if let Err(error) = serve_flow(node, orders, name, send, recv).await {
-                        warn!("order flow ended: {error}");
-                    }
-                    connection.close(0u32.into(), b"done");
-                });
-            }
-        }
-    }
-    endpoint.close().await;
+    let server = node.clone();
+    node.transport().accept(
+        ALPN,
+        Arc::new(move |connection| {
+            let (node, orders, name) = (server.clone(), orders.clone(), name.clone());
+            tokio::spawn(async move {
+                let Ok((send, recv)) = connection.accept_bi().await else {
+                    return;
+                };
+                if let Err(error) = serve_flow(node, orders, name, send, recv).await {
+                    warn!("order flow ended: {error}");
+                }
+                connection.close(0u32.into(), b"done");
+            });
+        }),
+    );
+    let _ = tokio::signal::ctrl_c().await;
     Ok(())
 }
 

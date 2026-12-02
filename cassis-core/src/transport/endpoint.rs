@@ -5,8 +5,9 @@ use crate::protocol::{ALPN, Request, Response};
 use futures::future::BoxFuture;
 use iroh::endpoint::{Connection, presets};
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayUrl, SecretKey};
+use std::collections::HashMap;
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tracing::{debug, warn};
 
@@ -32,27 +33,32 @@ impl PeerAddr {
 /// id of the peer that sent it.
 pub type Handler = Arc<dyn Fn(Request, PublicKey) -> BoxFuture<'static, Response> + Send + Sync>;
 
+/// Takes a connection opened with another ALPN than `cassis-hop` (see
+/// [`Transport::accept`]).
+pub type ConnectionHandler = Arc<dyn Fn(Connection) + Send + Sync>;
+
 #[derive(Clone)]
 pub struct Transport {
     endpoint: Endpoint,
+    /// Other protocols served on the same endpoint, by ALPN.
+    others: Arc<RwLock<HashMap<Vec<u8>, ConnectionHandler>>>,
 }
 
 impl Transport {
-    /// Bind an endpoint. With a `secret` it has the node's stable
-    /// identity and accepts requests; without, it is an ephemeral
-    /// client-only endpoint.
-    pub async fn bind(secret: Option<[u8; 32]>) -> Result<Self, String> {
-        let mut builder = Endpoint::builder(presets::N0);
-        if let Some(secret) = secret {
-            builder = builder
-                .secret_key(SecretKey::from(secret))
-                .alpns(vec![ALPN.to_vec()]);
-        }
-        let endpoint = builder
+    /// Bind an endpoint with the stable identity of `secret`, accepting
+    /// requests. There are no ephemeral endpoints: every one has a key
+    /// the node derives (see [`crate::keys::NodeKeys`]).
+    pub async fn bind(secret: [u8; 32]) -> Result<Self, String> {
+        let endpoint = Endpoint::builder(presets::N0)
+            .secret_key(SecretKey::from(secret))
+            .alpns(vec![ALPN.to_vec()])
             .bind()
             .await
             .map_err(|e| format!("bind iroh endpoint: {e}"))?;
-        Ok(Self { endpoint })
+        Ok(Self {
+            endpoint,
+            others: Default::default(),
+        })
     }
 
     /// Bind a client-only endpoint with a stable identity, so the peers
@@ -63,7 +69,29 @@ impl Transport {
             .bind()
             .await
             .map_err(|e| format!("bind iroh endpoint: {e}"))?;
-        Ok(Self { endpoint })
+        Ok(Self {
+            endpoint,
+            others: Default::default(),
+        })
+    }
+
+    /// The iroh endpoint, to dial other protocols from the same
+    /// identity.
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
+    }
+
+    /// Also accept connections opened with `alpn`, handing each to
+    /// `handler` once [`Transport::serve`] runs, so one identity can
+    /// speak several protocols. Only an endpoint bound with
+    /// [`Transport::bind`] is reachable.
+    pub fn accept(&self, alpn: &[u8], handler: ConnectionHandler) {
+        let mut others = self.others.write().unwrap_or_else(|e| e.into_inner());
+        others.insert(alpn.to_vec(), handler);
+        let alpns = std::iter::once(ALPN.to_vec())
+            .chain(others.keys().cloned())
+            .collect();
+        self.endpoint.set_alpns(alpns);
     }
 
     pub fn peer_id(&self) -> String {
@@ -122,11 +150,23 @@ impl Transport {
     pub async fn serve(&self, handler: Handler) {
         while let Some(incoming) = self.endpoint.accept().await {
             let handler = handler.clone();
+            let others = self.others.clone();
             tokio::spawn(async move {
                 match incoming.await {
-                    Ok(connection) => {
+                    Ok(connection) if connection.alpn() == ALPN => {
                         if let Err(error) = answer(connection, handler).await {
                             debug!("request failed: {error}");
+                        }
+                    }
+                    Ok(connection) => {
+                        let other = others
+                            .read()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .get(connection.alpn())
+                            .cloned();
+                        match other {
+                            Some(other) => other(connection),
+                            None => debug!("no protocol for this connection's ALPN"),
                         }
                     }
                     Err(error) => debug!("handshake failed: {error}"),

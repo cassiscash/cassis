@@ -143,7 +143,7 @@ impl Gateway {
     /// Bind the gateway's endpoint, resume journaled HTLCs to payees and
     /// answer requests until [`Gateway::shutdown`].
     pub async fn start(config: GatewayConfig) -> Result<Self, String> {
-        let transport = Transport::bind(Some(config.endpoint_secret)).await?;
+        let transport = Transport::bind(config.endpoint_secret).await?;
         let gateway = Self(Arc::new(Inner {
             endpoint_secret: config.endpoint_secret,
             db: config.db,

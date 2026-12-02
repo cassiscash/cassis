@@ -166,7 +166,7 @@ impl PreimageServer {
     /// Bind the server's endpoint and answer requests until
     /// [`PreimageServer::shutdown`].
     pub async fn start(config: ServerConfig) -> Result<Self, String> {
-        let transport = Transport::bind(Some(config.endpoint_secret)).await?;
+        let transport = Transport::bind(config.endpoint_secret).await?;
         let server = Self(Arc::new(Inner {
             endpoint_secret: config.endpoint_secret,
             preimage_secret: config.preimage_secret,

@@ -27,7 +27,7 @@ use crate::db::Db;
 use cassis_core::keys::NodeKeys;
 use cassis_core::network::{HtlcFunder, HtlcReceiver, Network, NetworkId};
 use cassis_core::protocol::{Request, Response};
-use cassis_core::transport::{Handler, Transport};
+use cassis_core::transport::{Handler, PeerAddr, Transport};
 use cassis_core::{Bytes32, XOnlyPubKey};
 use iroh_base::PublicKey;
 use std::collections::{HashMap, HashSet};
@@ -62,9 +62,10 @@ pub struct NodeConfig {
     /// Span carrying the node's name; every task the node runs is
     /// instrumented with it.
     pub span: Span,
-    /// Accept requests under the node's iroh identity: receive payments,
+    /// Accept requests at the node's receiver endpoint: receive payments,
     /// and settle journaled HTLCs in the background. Without it the node
-    /// can only pay, from an ephemeral endpoint.
+    /// can only pay. Either way it talks to others from the endpoint it
+    /// has for each (see [`Node::peer_endpoint`]).
     pub serve: bool,
     /// How often to check the HTLCs this node funded: claim what the payee
     /// claimed, refund what expired. Defaults to
@@ -100,6 +101,9 @@ struct Inner {
     commits: Mutex<HashMap<Bytes32, payee::CommitState>>,
     /// Background work, stopped by [`Node::shutdown`].
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
+    /// The endpoints it talks to each peer from (see
+    /// [`Node::peer_endpoint`]), bound the first time it does.
+    peers: tokio::sync::Mutex<HashMap<PublicKey, Transport>>,
 }
 
 impl Node {
@@ -107,7 +111,11 @@ impl Node {
         config: NodeConfig,
         networks: Vec<Arc<dyn Network>>,
     ) -> Result<Self, String> {
-        let transport = Transport::bind(config.serve.then_some(config.keys.iroh)).await?;
+        let transport = if config.serve {
+            Transport::bind(config.keys.iroh).await?
+        } else {
+            Transport::bind_client(config.keys.iroh).await?
+        };
         let settle_interval = config.settle_interval;
         let node = Self(Arc::new(Inner {
             keys: config.keys,
@@ -127,6 +135,7 @@ impl Node {
             busy: Default::default(),
             commits: Default::default(),
             tasks: Default::default(),
+            peers: Default::default(),
         }));
         if config.serve {
             let server = node.clone();
@@ -139,6 +148,34 @@ impl Node {
             node.spawn(node.clone().settle_loop(settle_interval));
         }
         Ok(node)
+    }
+
+    /// The endpoint this node talks to `peer` from, routers and order
+    /// servers alike, with [`NodeKeys::peer_endpoint_secret`]: each peer
+    /// sees the node under a stable key of its own, which no other peer
+    /// can link to it. It only dials: what the node is paid and serves
+    /// stays on its receiver endpoint ([`Node::transport`]).
+    pub async fn peer_endpoint(&self, peer: &PublicKey) -> Result<Transport, String> {
+        let mut peers = self.0.peers.lock().await;
+        if let Some(transport) = peers.get(peer) {
+            return Ok(transport.clone());
+        }
+        let transport = Transport::bind_client(self.0.keys.peer_endpoint_secret(peer)).await?;
+        peers.insert(*peer, transport.clone());
+        Ok(transport)
+    }
+
+    /// Send `request` to `peer` from the endpoint this node talks to it
+    /// from.
+    pub(crate) async fn request(
+        &self,
+        peer: &PeerAddr,
+        request: &Request,
+    ) -> Result<Response, String> {
+        self.peer_endpoint(&peer.id)
+            .await?
+            .request(peer, request)
+            .await
     }
 
     /// Run `task` in the background, under the node's span, until it
@@ -164,6 +201,9 @@ impl Node {
             task.abort();
         }
         self.0.transport.close().await;
+        for (_, transport) in self.0.peers.lock().await.drain() {
+            transport.close().await;
+        }
     }
 
     /// Answer the hop requests (PREPARE, EXECUTE, DISCARD, SETTLE) with
@@ -192,8 +232,9 @@ impl Node {
         self.0.transport.peer_id()
     }
 
-    /// The node's endpoint: with its identity when it serves, so the
-    /// offline flows (see [`create_gateway_invoice`]) can talk from it.
+    /// The node's receiver endpoint, so the offline flows (see
+    /// [`create_gateway_invoice`]) can talk from it, and other protocols
+    /// can be served on it (see [`Transport::accept`]).
     pub fn transport(&self) -> &Transport {
         &self.0.transport
     }

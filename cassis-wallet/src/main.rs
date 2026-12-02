@@ -507,7 +507,8 @@ async fn run(cli: Cli) -> Result<(), String> {
             description,
             expires_in,
         } => {
-            let transport = Transport::bind(None).await?;
+            let transport =
+                Transport::bind_client(home.keys.peer_endpoint_secret(&gateway)).await?;
             let request = Request::GatewayInvoiceFor(GatewayInvoiceFor {
                 payee,
                 amount_msat,
@@ -637,7 +638,7 @@ async fn run(cli: Cli) -> Result<(), String> {
         }
         Command::OrderDemo { name } => {
             let node = serve(&home, &span).await?;
-            order_demo::run(node, home.keys.order_endpoint_secret(), &name).await?;
+            order_demo::run(node, &name).await?;
         }
         Command::Invoices => {
             for invoice in home.db.invoices().all().map_err(|e| e.to_string())? {

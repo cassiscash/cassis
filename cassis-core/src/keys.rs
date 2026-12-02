@@ -1,9 +1,15 @@
 //! Every key a node uses, derived from one 12-word BIP39 mnemonic: each is
 //! `HMAC-SHA512(seed, "cassis/<label>")`, truncated to 32 bytes.
+//!
+//! A node has two kinds of iroh keys, never an ephemeral one: the
+//! receiver key ([`NodeKeys::iroh`]), which receives payments and serves
+//! `cop:` URIs, and one key per peer it talks to
+//! ([`NodeKeys::peer_endpoint_secret`]).
 
 use crate::network::NetworkId;
 pub use bip39::Mnemonic;
 use hmac::{Hmac, Mac};
+use iroh_base::PublicKey;
 use ritualistic::SecretKey;
 use sha2::Sha512;
 
@@ -29,10 +35,13 @@ pub struct NodeKeys {
     /// Node identity: signs route announcements and names the payee of
     /// every invoice.
     pub node: SecretKey,
-    /// Secret of the node's iroh endpoint, whose public key is the
-    /// node's identity as a payee: it signs its invoices and receive
-    /// authorizations (see [`crate::offline`]), and gateways and
-    /// preimage servers know the node by it.
+    /// Secret of the node's receiver endpoint, `HMAC-SHA512(seed,
+    /// "cassis/receiver")`: the node's identity as a payee, which signs
+    /// its invoices and receive authorizations (see [`crate::offline`]),
+    /// and which gateways and preimage servers know the node by. It also
+    /// serves the node's Cassis Order Protocol flows, so a printed `cop:`
+    /// URI keeps working. The node talks to others from
+    /// [`NodeKeys::peer_endpoint_secret`].
     pub iroh: [u8; 32],
 }
 
@@ -45,15 +54,22 @@ impl NodeKeys {
         let seed = bip39::Mnemonic::parse(mnemonic)?.to_seed("");
         let node = SecretKey::from_bytes(scalar(&seed, b"cassis/node"))
             .expect("scalar() yields a valid secp256k1 secret");
-        let iroh = hmac(&seed, b"cassis/iroh", None);
+        let iroh = hmac(&seed, b"cassis/receiver", None);
         Ok(Self { seed, node, iroh })
     }
 
-    /// Secret of the endpoint serving this node's Cassis Order Protocol
-    /// flows: stable, so a printed `cop:` URI keeps working, and distinct
-    /// from [`NodeKeys::iroh`], which answers `cassis-hop`.
-    pub fn order_endpoint_secret(&self) -> [u8; 32] {
-        hmac(&self.seed, b"cassis/order", None)
+    /// Secret of the endpoint this node talks to `peer` from, routing
+    /// and ordering alike: `HMAC-SHA512(seed, "cassis/peer-derived" ||
+    /// peer)`, `peer` being its 32 key bytes. Each peer sees the node
+    /// under a key of its own, the same every time, which no other peer
+    /// can link to it.
+    pub fn peer_endpoint_secret(&self, peer: &PublicKey) -> [u8; 32] {
+        let mut mac = HmacSha512::new_from_slice(&self.seed).expect("hmac accepts any key length");
+        mac.update(b"cassis/peer-derived");
+        mac.update(peer.as_bytes());
+        mac.finalize().into_bytes()[..32]
+            .try_into()
+            .expect("32 bytes")
     }
 
     /// Secret of the endpoint serving a router's admin interface: stable,
@@ -189,7 +205,6 @@ mod tests {
         let secrets = [
             *keys.node.as_bytes(),
             keys.iroh,
-            keys.order_endpoint_secret(),
             keys.admin_endpoint_secret(),
             keys.preimage_server_secret(),
         ];
@@ -198,6 +213,35 @@ mod tests {
                 assert_ne!(a, b);
             }
         }
+    }
+
+    const RECEIVER_VECTOR: &str =
+        "b2deb92355de577029df4611dcc56631dc216465189ad3f2155cbbb919b95d0c";
+    /// For the peer whose secret is `[0x11; 32]`, key
+    /// `d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737`.
+    const PEER_VECTOR: &str = "a123203941ab826af9de83ce97132d175c9707bd51b73310e36faec92e854a27";
+
+    /// Shared with the wallets that derive the same keys in other
+    /// languages (arkade-wallet's `lib/cassis/keys.ts`).
+    #[test]
+    fn receiver_and_peer_keys_match_the_test_vector() {
+        let keys = NodeKeys::from_mnemonic(MNEMONIC).unwrap();
+        let peer = iroh_base::SecretKey::from_bytes(&[0x11; 32]).public();
+        assert_eq!(lowercase_hex::encode(keys.iroh), RECEIVER_VECTOR);
+        assert_eq!(
+            lowercase_hex::encode(keys.peer_endpoint_secret(&peer)),
+            PEER_VECTOR
+        );
+    }
+
+    #[test]
+    fn peer_keys_are_stable_and_distinct() {
+        let keys = NodeKeys::from_mnemonic(MNEMONIC).unwrap();
+        let a = iroh_base::SecretKey::from_bytes(&[1; 32]).public();
+        let b = iroh_base::SecretKey::from_bytes(&[2; 32]).public();
+        assert_eq!(keys.peer_endpoint_secret(&a), keys.peer_endpoint_secret(&a));
+        assert_ne!(keys.peer_endpoint_secret(&a), keys.peer_endpoint_secret(&b));
+        assert_ne!(keys.peer_endpoint_secret(&a), keys.iroh);
     }
 
     #[test]
