@@ -3,6 +3,11 @@
 Status: draft. Sections marked TODO are not specified yet; until they
 are, the code in `cassis-core` is the reference.
 
+Specified ahead of the code: section 5, the receive authorization v4
+(3.3), the preimage issuance v3 (3.4) and the invoice v4 (3.5).
+`cassis-core` still implements the versions before them, with a single
+preimage server.
+
 ## 1. Parties and keys
 
 - **Payer**: pays an invoice.
@@ -12,9 +17,11 @@ are, the code in `cassis-core` is the reference.
 - **Gateway**: optional; is paid in the payee's place and pays the
   payee with an HTLC on a network the payee named, so the payee can be
   offline.
-- **Preimage server**: optional; chooses payment hashes for an offline
-  payee, keeps their preimages and releases each one to the gateway
-  only once the gateway has locked an HTLC to the payee.
+- **Preimage servers**: optional; a group of one or more servers an
+  offline payee names, which attest the payment hashes of its invoices
+  and release each preimage to the gateway only once the gateway has
+  locked an HTLC to the payee. To the gateway the group acts as one: it
+  talks to any of its servers. See section 5.
 
 Every party is identified by its iroh endpoint key, an Ed25519 public
 key (32 bytes). All Cassis signatures are Ed25519 signatures (64 bytes)
@@ -37,6 +44,9 @@ A payment over a route of `n` routers runs:
 3. **COMMIT** to the payee with the last descriptor: the payee verifies
    and claims its HTLC and returns the preimage.
 4. **SETTLE** fans the preimage out to the routers.
+
+Requests between payees, gateways and preimage servers, to receive
+offline, use ALPNs of their own (section 5).
 
 **DISCARD** releases the PREPARE reservations of an aborted attempt.
 EXECUTE and COMMIT may answer *pending* while their incoming HTLC
@@ -122,10 +132,10 @@ Times are unix seconds. Amounts are millisatoshis.
 
 | Statement            | Signed by        | Domain                             |
 |----------------------|------------------|------------------------------------|
-| Receive authorization| payee            | `cassis/receive-authorization/v3`  |
-| Preimage issuance    | preimage server  | `cassis/preimage-issuance/v2`      |
-| Invoice (gateway)    | gateway          | `cassis/invoice/gateway/v3`        |
-| Invoice (payee)      | payee            | `cassis/invoice/payee/v3`          |
+| Receive authorization| payee            | `cassis/receive-authorization/v4`  |
+| Preimage issuance    | preimage server  | `cassis/preimage-issuance/v3`      |
+| Invoice (gateway)    | gateway          | `cassis/invoice/gateway/v4`        |
+| Invoice (payee)      | payee            | `cassis/invoice/payee/v4`          |
 | Gateway metadata     | gateway          | `cassis/gateway-metadata/v2`       |
 
 Route announcements are Nostr events and are signed as NIP-01 says;
@@ -133,15 +143,16 @@ they are not covered here.
 
 ### 3.3 Receive authorization
 
-The payee lets a gateway and a preimage server act for it, within
+The payee lets a gateway and preimage servers act for it, within
 limits.
 
 ```
-str     "cassis/receive-authorization/v3"
+str     "cassis/receive-authorization/v4"
 u8      kind: 0x00 single, 0x01 standing
 key     payee
 key     gateway
-key     preimage server
+u8      preimage threshold
+count   preimage servers, each: key
 option  str      description
 u64     valid from
 u64     valid until
@@ -159,18 +170,25 @@ itself; a *standing* one lets the gateway issue invoices alone.
 The authorization's **id** is the SHA-256 of these bytes. Other
 statements refer to the authorization by its id.
 
+The listed preimage servers act as one **group** (5.3). The **threshold**
+`t` is how many distinct servers of the group must each attest a payment
+hash before an invoice may be made for it (3.5), and must each verify
+the gateway's HTLC to the payee before its preimage is released.
+
 A verifier rejects an authorization whose payee, gateway and preimage
-server are not three distinct keys, whose `valid from` is not before
+servers are not all distinct keys, whose threshold is 0 or above the
+number of servers, whose `valid from` is not before
 `valid until`, whose min amount is zero or above its max, whose min
 final timeout is zero, or which names no destination.
 
 ### 3.4 Preimage issuance
 
-The preimage server vouches that it issued a payment hash under an
-authorization.
+A preimage server attests that its group issued a payment hash under
+an authorization, and that it will take part in releasing the preimage
+once the gateway pays the payee.
 
 ```
-str     "cassis/preimage-issuance/v2"
+str     "cassis/preimage-issuance/v3"
 key     preimage server
 bytes32 authorization id
 bytes32 payment hash
@@ -178,9 +196,11 @@ u64     amount msat
 option  bytes32  SHA-256 of the invoice metadata
 ```
 
-The issuance also carries a `nonce` the server derives the preimage
-from. The issuance signature does not cover it (a wrong nonce only
-fails to produce the hash), but invoice signatures do.
+The issuance also carries **server data**: whatever the server wants
+back at release to find the preimage again without keeping state (a
+nonce it derives the preimage from, say), opaque to everyone else. The issuance signature does
+not cover it (wrong server data only makes the server refuse), but
+invoice signatures do.
 
 ### 3.5 Invoice
 
@@ -191,8 +211,8 @@ An invoice has one of three receivers:
 - **gateway**: issued by a gateway for a payee that is online when the
   invoice is made; signed by the gateway, then by the payee;
 - **delegated**: issued and signed by the gateway alone, under the
-  payee's standing authorization and with the preimage server's
-  issuance of its hash.
+  payee's standing authorization and with the preimage servers'
+  issuances of its hash.
 
 Both invoice signatures cover the same **terms**:
 
@@ -212,28 +232,31 @@ key     payee
 -- gateway and delegated receivers only:
 key     gateway
 -- delegated receiver only:
-key     preimage server
+u8      preimage threshold
+count   preimage servers, each: key
 bytes32 payee authorization id
 sig     payee authorization signature
-bytes32 issuance payment hash
-u64     issuance amount msat
-option  bytes32  issuance metadata hash
-bytes32 issuance authorization id
-bytes32 issuance nonce
-sig     issuance signature
+count   issuances, each:
+  key     preimage server
+  bytes32 authorization id
+  bytes32 payment hash
+  u64     amount msat
+  option  bytes32  metadata hash
+  option  bytes    server data
+  sig     signature
 ```
 
 The **gateway** signs (gateway and delegated receivers):
 
 ```
-str     "cassis/invoice/gateway/v3"
+str     "cassis/invoice/gateway/v4"
 <terms>
 ```
 
 The **payee** signs (direct and gateway receivers):
 
 ```
-str     "cassis/invoice/payee/v3"
+str     "cassis/invoice/payee/v4"
 <terms>
 -- gateway receiver only:
 option  sig    gateway signature
@@ -244,21 +267,26 @@ delegated invoice carries no payee signature: the payee's standing
 authorization stands in for it.
 
 A verifier of a delegated invoice also checks that the authorization is
-valid and standing, names the invoice's payee, gateway and preimage
-server, allows its amount and description, and contains its expiry;
-and that the issuance is the preimage server's, under that
-authorization, for the invoice's payment hash and amount.
+valid and standing, names the invoice's payee, gateway, threshold and
+preimage servers, allows its amount and description, and contains its
+expiry; and, **for each issuance on its own**, that it is signed by a
+server the authorization lists, under that authorization, for the
+invoice's payment hash, amount and metadata. It requires at least the
+threshold of such issuances, by distinct servers.
+
+The issuances a gateway or online payee holds for an invoice it is
+making are checked the same way.
 
 ### 3.6 Gateway metadata
 
 The metadata of every invoice a gateway issues carries the preimage
-server's opaque metadata and the gateway's own terms, sealed with a key
+servers' issuances and the gateway's own terms, sealed with a key
 only the gateway holds. Payers hand it back with PREPARE and COMMIT,
 and the gateway checks its signature before opening it.
 
 ```
 str     "cassis/gateway-metadata/v2"
-bytes   preimage metadata
+bytes   issuances, in any encoding the gateway reads back
 bytes   sealed terms
 ```
 
@@ -282,3 +310,531 @@ verify it.
 - Cashu
 - Fedimint
 - Lightning (hold invoices)
+
+## 5. Receiving offline
+
+A payee that is offline is paid through a **gateway** and a **group of
+preimage servers** it authorizes (3.3). This section specifies the
+requests between them, so that any payee wallet works with any gateway
+and any preimage server group. How payers pay the gateway is the payment
+of section 2, unchanged: to a payer, a gateway is a payee.
+
+### 5.1 The invariant
+
+The gateway learns a payment's preimage, and so can claim what the payer
+locked to it, only after at least `t` servers of the group have each
+checked, on the network and on its own, that the gateway locked at least
+the invoice's amount in an HTLC to one of the **destinations the payee
+signed** in its authorization, refundable no sooner than the payee
+asked.
+
+Hence:
+
+- nobody but the payee, signing a new authorization, can change where a
+  payment goes: not the gateway, nor whoever holds its management link
+  (5.6);
+- a gateway that misbehaves can refuse service, but not steal;
+- stealing a payment takes the gateway and enough dishonest servers to
+  produce the preimage without the HTLC; how many that is depends on how
+  the group holds its preimages, which the payee weighs when it picks the
+  group.
+
+At a glance, with a group of A and B and a threshold of 2:
+
+```
+Payee                 A           B                Gateway                 Payer
+  | GatewayAuthorize -------------------------------->|                       |
+  | <--------------------------- management link -----|                       |
+  |   ... offline ...                                 |<-- GatewayInvoiceFor -|
+  |                     |<-- PreimageIssue -----------|                       |
+  |                     |<==========>| attest H       |                       |
+  |                     |--- H, attestations of A, B ->| check each one        |
+  |                     |            |                 |--- delegated invoice->|
+  |                     |            |                 |<== PREPARE, COMMIT ===|
+  |                     |            |                 | fund HTLC to payee    |
+  |                     |            |<-- PreimageRelease (A, B or both) ----- |
+  |                     |<==========>| each verifies the HTLC                  |
+  |                     |            |--- preimage --->| check hash, claim,    |
+  |                     |            |                 | answer COMMIT         |
+  |   ... online again ...                             |                       |
+  | PreimagePayments -->|                              |                       |
+  | claim each HTLC on its network                     |                       |
+```
+
+`<==>` is the group talking internally, which this specification leaves
+to the group (5.3).
+
+### 5.2 Messages
+
+These requests do not travel on `cassis-hop`. Each role has its own
+ALPN:
+
+| ALPN                       | Served by        | Requests |
+|----------------------------|------------------|----------|
+| `cassis-gateway/1`         | gateways         | 5.5      |
+| `cassis-preimage-server/1` | preimage servers | 5.4      |
+
+A gateway also serves `cassis-hop`, on the same endpoint, for the
+payments of section 2. Requests sent on an ALPN that does not carry them
+are refused.
+
+As on `cassis-hop`, each request is one JSON message on its own stream,
+answered by one response. The sender is the key its connection
+authenticates; requests marked *payee only* or *gateway only* are refused
+from any other key, so none of them carries a signature of its own.
+
+A request is a JSON object with a single member named after the request,
+holding its fields; a response likewise. Fallible responses hold
+`{"Ok": ...}` or `{"Err": "<reason>"}`. A request whose outcome waits on
+something not final yet (an HTLC getting confirmations) is answered
+`"Pending"`, and the sender repeats it until it gets the outcome.
+
+Encodings in JSON: keys, hashes and ids as 64 lowercase hex characters,
+signatures as 128, amounts in millisatoshis and times in unix seconds as
+numbers, metadata and other bytes as padded base64. An endpoint's
+address is `{"id": <key>, "relay": <iroh relay URL> | null}`; the
+authorization signs keys only, so requests carry the relays as hints.
+
+An authorization (3.3) in JSON:
+
+```json
+{
+  "kind": "Standing",
+  "payee": "<key>",
+  "gateway": "<key>",
+  "preimage_threshold": 2,
+  "preimage_servers": ["<key A>", "<key B>"],
+  "description": null,
+  "valid_from": 1764950400,
+  "valid_until": 1796486400,
+  "min_amount_msat": 1000,
+  "max_amount_msat": 100000000,
+  "min_final_timeout_secs": 86400,
+  "destinations": [{"network": "cashu::mint.example.com", "target": "<x-only key hex>"}],
+  "signature": "<hex>"
+}
+```
+
+An issuance (3.4) in JSON:
+
+```json
+{
+  "preimage_server": "<key>",
+  "authorization": "<authorization id>",
+  "payment_hash": "<hex>",
+  "amount_msat": 21000000,
+  "metadata_hash": "<hex>" | null,
+  "server_data": "<base64>" | null,
+  "signature": "<hex>"
+}
+```
+
+Both ALPNs answer `Info` (5.4.1, 5.5.1), so a wallet can check what a
+gateway or server supports before naming it in an authorization.
+
+### 5.3 Preimage server groups
+
+The servers an authorization lists form a group that, to the gateway,
+acts as one: the gateway may send any request of 5.4 to **any one**
+server of the group, and that server answers for the group, talking to
+the others as it needs to. How the servers make, split, store and
+combine their preimages, and how they talk among themselves, is the
+group's business: one server may HMAC a nonce under a secret only it
+holds, two may compute each hash together by MPC so that neither knows
+its preimage until both reveal their parts.
+
+What this specification fixes is what the gateway and payers can check:
+
+- an issued hash comes with an issuance (3.4) signed by each of at least
+  `t` servers of the group, which they check one by one (3.5);
+- whatever server is asked, it releases a whole preimage, which the
+  gateway checks against the payment hash.
+
+And what each server of the group promises:
+
+- it signs an issuance only for a hash its group can release, and at
+  most once per hash, for one amount and metadata;
+- it takes part in releasing a preimage only once it has itself verified,
+  on the network, the HTLC the gateway funded to the payee (5.4.3).
+
+A group with one server and a threshold of 1 is a single preimage server.
+
+### 5.4 Preimage server requests
+
+#### 5.4.1 `Info`
+
+```json
+{"Info": {}}
+```
+
+answered
+
+```json
+{"Info": {
+  "group": {"threshold": 2, "servers": [{"id": "<key A>", "relay": "..."}, {"id": "<key B>", "relay": "..."}]},
+  "networks": ["cashu::mint.example.com", "liquid"]
+}}
+```
+
+`group`: the servers this one acts with, itself included, and the
+threshold to put in authorizations naming them. `networks`: those every
+server of the group verifies HTLCs on. The server refuses authorizations
+whose servers and threshold are not its group's, or that pay the payee
+on none of its networks.
+
+#### 5.4.2 `PreimageIssue` — payee only (single authorization), gateway only (standing)
+
+```json
+{"PreimageIssue": {
+  "authorization": { ... },
+  "amount_msat": 21000000,
+  "metadata": "<base64>" | null
+}}
+```
+
+The server checks the authorization (signed by the payee, naming its
+group, valid now, not revoked), the sender (the payee for a single
+authorization, its gateway for a standing one) and the amount against
+its bounds. It then gets a fresh payment hash from its group, attested by
+at least `t` servers of it, its own issuance included, each server having
+checked the same, and answers
+
+```json
+{"PreimageIssued": {"Ok": {
+  "payment_hash": "<hex>",
+  "issuances": [{ ... }, { ... }]
+}}}
+```
+
+If the server or its group fails, the sender asks another server of the
+group. A hash issued once is never issued again, so a retry may get a
+different one.
+
+#### 5.4.3 `PreimageRelease` — gateway only
+
+```json
+{"PreimageRelease": {
+  "authorization": { ... },
+  "issuances": [{ ... }, { ... }],
+  "metadata": "<base64>" | null,
+  "network": "cashu::mint.example.com",
+  "htlc": {"payment_hash": "<hex>", "amount_msat": 21000000, "expiry": 1765555200, "descriptor": { ... }}
+}}
+```
+
+`issuances`: those the invoice carries, server data included. The server
+that receives it checks, and has every server it needs for the release
+check on its own:
+
+1. the authorization, as for an issue, and that the sender is its
+   gateway;
+2. that the issuances are the group's, under that authorization, for the
+   HTLC's payment hash, and that `metadata` is what it was issued for;
+3. that the HTLC pays the destination the authorization names for
+   `network`, locks at least the issued amount, and cannot be refunded
+   before `min final timeout` from now;
+4. on the network, that the HTLC exists and is final.
+
+Until enough servers have, it answers `"Pending"`. Then the group logs
+the payment for the payee (5.4.4), the server builds the preimage and
+answers
+
+```json
+{"PreimageReleased": {"Ok": "<preimage hex>"}}
+```
+
+The gateway may send the same release to several servers of the group at
+once, or to another one when the first is slow or fails; a repeated
+release is answered the same. A revoked authorization does not stop a
+release: the invoice was issued before the revocation, and the gateway,
+paid under it, must be able to settle.
+
+#### 5.4.4 `PreimagePayments` — payee only
+
+```json
+{"PreimagePayments": {"since": 1765468800}}
+```
+
+answered with what the group released for the sender as payee since
+then, oldest first, with each preimage:
+
+```json
+{"PreimagePayments": {"Ok": [
+  {"Received": {
+    "payment_hash": "<hex>",
+    "network": "cashu::mint.example.com",
+    "amount_msat": 21000000,
+    "expiry": 1765555200,
+    "descriptor": { ... },
+    "preimage": "<hex>",
+    "metadata": "<base64>" | null,
+    "at": 1765468800
+  }}
+]}}
+```
+
+The payee may ask any server of the group, and asks another when one
+fails. It then claims each HTLC before its `expiry`.
+
+#### 5.4.5 `PreimageRevoke` — payee only
+
+```json
+{"PreimageRevoke": {"authorization": "<authorization id>"}}
+```
+
+answered `{"PreimageRevoked": {"Ok": null}}`. From then on this server
+attests no hash under that authorization. The payee sends it to every
+server of the group itself, rather than trusting one to pass it on: once
+more than `n − t` of them have it, no invoice can be made under the
+authorization any more, whatever the gateway does.
+
+### 5.5 Gateway requests
+
+#### 5.5.1 `Info`
+
+```json
+{"Info": {
+  "networks": ["cashu::mint.example.com", "liquid", "lightning"],
+  "terms": {
+    "max_final_timeout_secs": 2592000,
+    "max_authorization_secs": 31622400,
+    "default_invoice_expiry_secs": 3600
+  },
+  "preimage_servers": {"accept_any": false, "accepted": [{"id": "<key>", "relay": null, "name": "..."}]},
+  "fees": "free text",
+  "management": true
+}}
+```
+
+`networks`: where payers can pay the gateway. `fees` is informational:
+how a gateway charges is its own business (5.6). `management`: whether
+it hands out management links.
+
+#### 5.5.2 `GatewayAuthorize` — payee only
+
+Registers a standing authorization.
+
+```json
+{"GatewayAuthorize": {
+  "authorization": { ... },
+  "preimage_server_addrs": [{"id": "<key A>", "relay": "..."}, {"id": "<key B>", "relay": "..."}]
+}}
+```
+
+`preimage_server_addrs`: the address of every server the authorization
+lists. The gateway checks that the authorization names it, that its
+terms are within the gateway's, that it can pay on at least one
+destination, that it accepts the servers, and that they answer `Info`
+with the authorization's group. It answers
+
+```json
+{"GatewayAuthorized": {"Ok": {
+  "authorization": "<authorization id>",
+  "management": "hyperb://<gateway admin endpoint>#pair=<secret>" | null
+}}}
+```
+
+Registering again replaces the addresses and answers the current
+management link.
+
+#### 5.5.3 `GatewayPayee` — anyone
+
+```json
+{"GatewayPayee": {"payee": "<key>"}}
+```
+
+answered
+
+```json
+{"GatewayPayee": {"Ok": {
+  "authorizations": [{
+    "id": "<authorization id>",
+    "valid_until": 1796486400,
+    "min_amount_msat": 1000,
+    "max_amount_msat": 100000000,
+    "description": null,
+    "networks": ["cashu::mint.example.com"]
+  }],
+  "accepting": true
+}}}
+```
+
+`accepting`: whether an invoice can be made now (an authorization is
+valid, the payee did not pause it from the dashboard, ...). Gateways may
+add display fields set from the dashboard (a name, an image); payers
+must not take them as authenticated.
+
+#### 5.5.4 `GatewayInvoiceFor` — anyone
+
+An invoice paying the payee, made under one of its standing
+authorizations: what payers, shops and payment pages ask for.
+
+```json
+{"GatewayInvoiceFor": {
+  "payee": "<key>",
+  "amount_msat": 21000000,
+  "expires_at": 1765472400 | null,
+  "description": "order 42" | null,
+  "metadata": "<base64>" | null
+}}
+```
+
+The gateway picks, among the payee's valid authorizations allowing the
+amount and description, the one that runs longest; asks any server of
+its group for a hash (5.4.2); checks each issuance it gets (3.5); and
+answers a delegated invoice:
+
+```json
+{"GatewayInvoice": {"Ok": { ... }}}
+```
+
+The description is the one the authorization pins, if it pins one. The
+expiry defaults to the gateway's and is capped by the authorization's
+end.
+
+#### 5.5.5 `GatewayInvoice` — payee only
+
+An online payee's own invoice under a single authorization: the payee
+obtained the hash and its issuances itself (5.4.2).
+
+```json
+{"GatewayInvoice": {
+  "authorization": { ... },
+  "preimage_server_addrs": [{"id": "<key>", "relay": null}],
+  "issuances": [{ ... }],
+  "expires_at": 1765472400,
+  "description": "order 42" | null,
+  "metadata": "<base64>" | null
+}}
+```
+
+The gateway checks each issuance on its own (3.5) and answers
+`{"GatewayInvoice": {"Ok": { ... }}}`, a gateway invoice it signed, which
+the payee signs too before handing it to the payer.
+
+#### 5.5.6 `GatewayRevoke` — payee only
+
+```json
+{"GatewayRevoke": {"authorization": "<authorization id>"}}
+```
+
+answered `{"GatewayRevoked": {"Ok": null}}`. The gateway makes no more
+invoices under it. Wallets also revoke at the preimage servers (5.4.5),
+which does not depend on the gateway.
+
+#### 5.5.7 `GatewayHtlcs` — payee only
+
+```json
+{"GatewayHtlcs": {"since": 1765468800}}
+```
+
+answered with what the gateway funded to the sender as payee since then:
+
+```json
+{"GatewayHtlcs": {"Ok": [{
+  "payment_hash": "<hex>",
+  "network": "cashu::mint.example.com",
+  "amount_msat": 21000000,
+  "expiry": 1765555200,
+  "descriptor": { ... },
+  "state": "funded" | "released" | "claimed" | "refunded" | "failed",
+  "reason": null,
+  "at": 1765468800
+}]}}
+```
+
+A convenience: the preimage servers' log (5.4.4) is the record, and the
+HTLC on its network the truth.
+
+#### 5.5.8 `GatewayManagement` — payee only
+
+```json
+{"GatewayManagement": {"action": "rotate" | "revoke"}}
+```
+
+`rotate` makes a new management link, invalidating the previous one, and
+answers it; `revoke` invalidates it, none being valid until the next
+`rotate` or `GatewayAuthorize`:
+
+```json
+{"GatewayManagement": {"Ok": "hyperb://..." | null}}
+```
+
+### 5.6 Management links
+
+Gateways differ in what they offer beyond this section: fee plans and
+prepaid credit, a public profile and payment pages, custom portals,
+notifications, invoice defaults, pausing. None of it is specified here.
+Instead the gateway hands the payee a **management link**, a bearer
+capability to its own dashboard for the payee's settings. The payee's
+wallet opens it, or gives it to someone else (a shop's staff, an
+accountant, a developer), who never needs the payee's key.
+
+A gateway should make it a hyperb pairing link to its dashboard endpoint,
+`hyperb://<endpoint>#pair=<secret>`, as `cassis-admin` serves: the holder
+opens it with a hyperb renderer, over iroh. The secret carries at least
+128 random bits. At most one link is valid per payee at a time.
+
+Whoever holds it may do anything the gateway offers that neither moves
+the payee's money nor speaks for the payee: change what the gateway
+displays, set notifications, top up credit, set invoice defaults within
+the authorization's bounds, pause and resume invoices, read the history.
+They must not be able to register, change or extend authorizations
+(destinations, amounts, timeouts, servers: only the payee's key signs
+those), revoke at the preimage servers or read their logs, obtain
+preimages or the payee's keys, or rotate the link through 5.5.8.
+
+Even a gateway that ignores this cannot redirect a payment (5.1). The
+worst a leaked link does is deny service or deface what the gateway
+displays.
+
+### 5.7 Flows
+
+**Setting up.** The wallet picks a gateway and a preimage server group;
+asks the gateway and a server of the group for `Info`; signs a standing
+authorization naming the group's servers and threshold, for destinations
+on networks both support; registers it (5.5.2) and keeps the management
+link.
+
+**Being paid.** Someone asks the gateway for an invoice (5.5.4). The
+payer pays it as in section 2. On COMMIT the gateway funds an HTLC to
+the payee, asks a server of the group (or several) for the preimage
+(5.4.3), claims the payer's HTLC with it and answers the COMMIT.
+
+**Coming back online.** The wallet asks a server of the group for its
+log since it last did (5.4.4) and claims each HTLC; and, before the
+authorization ends, signs and registers a new one.
+
+**Leaving a gateway.** Revoke at every server of the group (5.4.5) and at
+the gateway (5.5.6), revoke the management link (5.5.8), and keep
+fetching the log until every HTLC of an invoice made before is claimed or
+expired.
+
+### 5.8 Security notes
+
+- **Gateway against payee.** Once it has funded the HTLC to the payee,
+  the gateway depends on the group releasing the preimage before its
+  incoming HTLC expires; failing that, it relies on learning the preimage
+  from the payee's claim. It picks groups it trusts to be available.
+- **Group against payee.** Enough dishonest servers, colluding with the
+  gateway, can release a preimage with no HTLC to the payee: the gateway
+  keeps the payer's money and pays the payee nothing. Each honest server
+  verifies the HTLC on its own, so the threshold and the way the group
+  holds its preimages decide how many must collude.
+- **Availability.** The gateway and payee can reach the group through
+  any of its servers, but whether the group still works with some of
+  them down depends on how it holds its preimages.
+- **Exhaustion.** Where a group makes hashes ahead in a finite stock,
+  anyone asking for invoices can use it up: gateways rate-limit 5.5.4.
+- **Privacy.** The group learns the payee's key, amounts, metadata hashes
+  and destinations, and the metadata itself at release. Payees that mind
+  use a key per gateway.
+
+### 5.9 Open questions
+
+- Whether `GatewayHtlcs` answers should be signed, so a payee can prove a
+  gateway misbehaved.
+- A way to wake the wallet when a payment is released, to claim long
+  before `expiry`.
+- Whether gateways should obtain hashes ahead, to hide the latency of the
+  group attesting them.
