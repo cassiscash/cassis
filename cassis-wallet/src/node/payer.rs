@@ -85,6 +85,8 @@ pub enum HopError {
     Unresponsive(String),
     /// The hop gave up forwarding.
     Failed(FailReason),
+    /// The next hop rejected the outgoing HTLC this hop funded.
+    OutgoingRejected,
 }
 
 impl std::fmt::Display for HopError {
@@ -93,6 +95,7 @@ impl std::fmt::Display for HopError {
             Self::PrepareRefused(reason) => write!(f, "refused: {reason}"),
             Self::Unresponsive(error) => f.write_str(error),
             Self::Failed(reason) => reason.fmt(f),
+            Self::OutgoingRejected => f.write_str("the next hop rejected its outgoing HTLC"),
         }
     }
 }
@@ -676,13 +679,37 @@ impl Node {
                 )
                 .await;
             // A hop that answers EXECUTE with its outcome is charged
-            // its upfront fee, whatever the outcome.
-            if matches!(reply, Ok(Response::Executed(_) | Response::HopFailed(_))) {
-                let fee = prepared[i].upfront_fee_msat;
+            // its upfront fee once it may have funded its outgoing HTLC,
+            // whatever the outcome.
+            let fee = match &reply {
+                Ok(Response::Executed(_)) => Some(prepared[i].upfront_fee_msat),
+                Ok(Response::HopFailed(reason)) if reason.keeps_upfront_fee() => {
+                    Some(prepared[i].upfront_fee_msat)
+                }
+                Ok(Response::HopFailed(_)) => Some(0),
+                _ => None,
+            };
+            if let Some(fee) = fee {
                 self.note(&route[i].node_pubkey, |a| a.executed(&payer, fee));
             }
             descriptor = match reply {
                 Ok(Response::Executed(next)) => next,
+                // The HTLC the previous hop funded was rejected: it is
+                // to blame. TODO: check that HTLC on its network here,
+                // to blame this hop instead when it verifies, rather
+                // than take its word for it.
+                Ok(Response::HopFailed(FailReason::IncomingRejected)) if i > 0 => {
+                    self.discard_hops(&hops[i..]).await;
+                    let error = HopError::OutgoingRejected;
+                    let failed = hops[i - 1].routed(Some(error.to_string()));
+                    self.note(&route[i - 1].node_pubkey, |a| a.failed_execute(failed));
+                    return Ok(PayReport::failed(
+                        PayPhase::Execute,
+                        route.clone(),
+                        locked(format!("hop {i} failed: {error}")),
+                        Some(failed_hop(i - 1, error)),
+                    ));
+                }
                 other => {
                     self.discard_hops(&hops[i..]).await;
                     let error = match other {

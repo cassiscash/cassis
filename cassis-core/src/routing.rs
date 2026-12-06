@@ -85,8 +85,9 @@ pub struct RouteAnnouncement {
     pub fee_base_msat: u64,
     pub fee_ppm: u64,
     /// Charged from the payer's credits with the router for every hop it
-    /// EXECUTEs, whether the payment then succeeds or not; not part of
-    /// the HTLC amounts. See [`crate::protocol::Prepared`].
+    /// EXECUTEs and funds an outgoing HTLC for, whether the payment then
+    /// succeeds or not; not part of the HTLC amounts. See
+    /// [`crate::protocol::Prepared`].
     #[serde(default)]
     pub upfront_fee_msat: u64,
     /// Minimum seconds the router needs between its outgoing and

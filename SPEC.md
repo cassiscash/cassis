@@ -54,8 +54,9 @@ TODO: the exact JSON shape of each request and response.
 
 A router may announce an `upfront_fee_msat` tag on a route. It charges
 that fee from **credits** the payer holds with it, keyed by the iroh key
-the payer PREPAREs from, once for every hop it EXECUTEs, whatever comes
-of the payment. The fee is not part of the HTLC amounts.
+the payer PREPAREs from, once for every hop it EXECUTEs and funds an
+outgoing HTLC for, whatever comes of the payment. The fee is not part
+of the HTLC amounts.
 
 A PREPARE the router accepts answers with:
 
@@ -67,7 +68,14 @@ A PREPARE the router accepts answers with:
   `upfront_payment_metadata`. Otherwise the PREPARE holds the fee.
 
 EXECUTE charges the fee as it journals the hop, and fails without
-forwarding when the credits do not cover it.
+forwarding when the credits do not cover it. A hop that fails before
+it funds the outgoing HTLC gives the fee back: it was not forwarded
+(`NetworkUnavailable`), its incoming HTLC did not verify in time
+(`IncomingRejected`, `ExpiredWhileVerifying`), or funding the outgoing
+one did not start or was refused (`InvalidOutgoingTarget`,
+`JournalingFailed`, `OutgoingFundingRefused`). It keeps the fee once
+it may have funded one (`InterruptedWhileFunding`,
+`PreimageNotReceived`, `ClaimFailed`, or `Executed`).
 
 To buy credits the payer pays the router an invoice it builds itself:
 direct, unsigned, payable at the PREPARE `target` (any network but

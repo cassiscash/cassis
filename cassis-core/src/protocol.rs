@@ -19,8 +19,9 @@
 //!
 //! A router may charge an upfront fee (see
 //! [`RouteAnnouncement::upfront_fee_msat`](crate::routing::RouteAnnouncement::upfront_fee_msat))
-//! from credits the payer holds with it, for every hop it EXECUTEs,
-//! whether the payment then succeeds or not. PREPARE answers with the
+//! from credits the payer holds with it, for every hop it EXECUTEs
+//! and funds an outgoing HTLC for, whether the payment then succeeds or
+//! not (see [`FailReason::keeps_upfront_fee`]). PREPARE answers with the
 //! payer's credits ([`Prepared`]) and, when they fall short, with what
 //! adding to them takes: the payer pays the router an invoice it builds
 //! itself from an [`UpfrontMetadata`] and its hash.
@@ -1091,6 +1092,23 @@ impl std::fmt::Display for FailReason {
             Self::InterruptedWhileFunding => f.write_str("interrupted while funding"),
             Self::PreimageNotReceived => f.write_str("no preimage came back: refunded"),
             Self::ClaimFailed => f.write_str("the incoming HTLC could not be claimed in time"),
+        }
+    }
+}
+
+impl FailReason {
+    /// Whether the router may have funded the outgoing HTLC, and so
+    /// keeps the hop's upfront fee. A hop failing before it funds one
+    /// gives the fee back to the payer's credits.
+    pub fn keeps_upfront_fee(&self) -> bool {
+        match self {
+            Self::NetworkUnavailable
+            | Self::IncomingRejected
+            | Self::ExpiredWhileVerifying
+            | Self::InvalidOutgoingTarget
+            | Self::JournalingFailed
+            | Self::OutgoingFundingRefused(_) => false,
+            Self::InterruptedWhileFunding | Self::PreimageNotReceived | Self::ClaimFailed => true,
         }
     }
 }

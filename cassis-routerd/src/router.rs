@@ -8,9 +8,11 @@
 //! expires.
 //!
 //! A route may take its base fee upfront ([`RouteOffer::upfront`]):
-//! from the credits the payer holds here ([`Account`]), whatever comes
-//! of the hop. PREPARE holds the fee out of the credits, or names an
-//! upfront payment to buy more with; EXECUTE charges it. Upfront
+//! from the credits the payer holds here ([`Account`]), for every hop
+//! it funds an outgoing HTLC for, whatever comes of the hop. PREPARE
+//! holds the fee out of the credits, or names an upfront payment to buy
+//! more with; EXECUTE charges it, and a hop failing before it funds the
+//! outgoing HTLC gives it back ([`FailReason::keeps_upfront_fee`]). Upfront
 //! payments are paid to this node as invoices it keeps no record of,
 //! which [`UpfrontReceiver`] recognises by their [`UpfrontMetadata`].
 
@@ -836,11 +838,17 @@ impl Router {
         );
     }
 
-    /// Journal `hop` as over, in `state`, also in its payer's attempts.
+    /// Journal `hop` as over, in `state`, also in its payer's attempts,
+    /// giving the payer the upfront fee back if it failed before funding
+    /// the outgoing HTLC.
     fn end(&self, hop: &Hop, state: HopState) {
         let outcome = match state {
             HopState::Settled => AttemptOutcome::Settled,
             _ => AttemptOutcome::Failed,
+        };
+        let refund = match &state {
+            HopState::Failed { reason } => !FailReason::from(reason).keeps_upfront_fee(),
+            _ => false,
         };
         let ended = Hop {
             state,
@@ -850,6 +858,9 @@ impl Router {
         let journaled = self.db().write(|tx| {
             tx.hops().update(&ended)?;
             if let Some(mut account) = tx.accounts().get(AccountKey(hop.owner))? {
+                if refund {
+                    account.refund(hop.operation_id.0);
+                }
                 account.ended(hop.operation_id.0, outcome);
                 tx.accounts().update(&account)?;
             }

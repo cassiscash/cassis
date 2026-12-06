@@ -3,7 +3,8 @@
 //! how many upfront fees' worth of credits to buy from it at once.
 //!
 //! **Credits.** The payer expects what it bought, less one upfront fee
-//! per hop the router EXECUTEd. A router reporting other credits within
+//! per hop the router EXECUTEd and may have funded an outgoing HTLC for
+//! (see [`FailReason::keeps_upfront_fee`](cassis_core::protocol::FailReason::keeps_upfront_fee)). A router reporting other credits within
 //! one upfront fee of that (a DISCARD or an EXECUTE answer lost on the
 //! way, say) is taken at its word, and the tweak recorded; further off,
 //! or tweaked again within [`TWEAK_MIN_ATTEMPTS`] executed attempts, it

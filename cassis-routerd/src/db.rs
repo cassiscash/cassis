@@ -157,7 +157,8 @@ pub mod db_schema {
         pub balance_msat: u64,
         /// The last 20, oldest first.
         pub upfront_payments: Vec<Credited>,
-        /// The last 20, oldest first.
+        /// The last 20, and older ones still in flight, whose fee may
+        /// be given back ([`Account::refund`]); oldest first.
         pub attempts: Vec<Attempt>,
         pub created_at: u64,
     }
@@ -206,7 +207,8 @@ pub mod db_schema {
                         self.balance_msat, attempt.upfront_fee_msat
                     )
                 })?;
-            push(&mut self.attempts, attempt);
+            self.attempts.push(attempt);
+            self.trim_attempts();
             Ok(())
         }
 
@@ -220,6 +222,30 @@ pub mod db_schema {
             {
                 attempt.outcome = outcome;
             }
+            self.trim_attempts();
+        }
+
+        /// Give the attempt of `operation_id` its upfront fee back: it
+        /// failed before funding an outgoing HTLC. Its fee is then 0.
+        pub fn refund(&mut self, operation_id: [u8; 16]) {
+            if let Some(attempt) = self
+                .attempts
+                .iter_mut()
+                .find(|attempt| attempt.operation_id == operation_id)
+            {
+                self.balance_msat = self.balance_msat.saturating_add(attempt.upfront_fee_msat);
+                attempt.upfront_fee_msat = 0;
+            }
+        }
+
+        /// Drop the oldest ended attempts past [`Account::HISTORY`].
+        fn trim_attempts(&mut self) {
+            let mut excess = self.attempts.len().saturating_sub(Self::HISTORY);
+            self.attempts.retain(|attempt| {
+                let drop = excess > 0 && attempt.outcome != AttemptOutcome::InFlight;
+                excess -= drop as usize;
+                !drop
+            });
         }
     }
 
