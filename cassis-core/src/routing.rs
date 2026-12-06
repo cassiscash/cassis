@@ -86,7 +86,8 @@ pub struct RouteAnnouncement {
     pub fee_ppm: u64,
     /// Charged from the payer's credits with the router for every hop it
     /// EXECUTEs and funds an outgoing HTLC for, whether the payment then
-    /// succeeds or not; not part of the HTLC amounts. See
+    /// succeeds or not, less the part paying for a refund once the hop
+    /// settles; not part of the HTLC amounts. See
     /// [`crate::protocol::Prepared`].
     #[serde(default)]
     pub upfront_fee_msat: u64,
@@ -469,15 +470,40 @@ pub async fn delete_announcements(
     accepted
 }
 
+/// The default base fee of a hop receiving on `from`: claiming its
+/// incoming HTLC, paid only when the payment succeeds.
+pub fn default_base_fee_msat(from: &NetworkId) -> u64 {
+    from.default_claim_cost_msat()
+}
+
+/// The default upfront fee of a hop sending on `to`: funding its
+/// outgoing HTLC, and refunding it should the payment fail. The refund
+/// part ([`default_upfront_refund_msat`]) is given back once it settles.
+pub fn default_upfront_fee_msat(to: &NetworkId) -> u64 {
+    to.default_funding_cost_msat()
+        .saturating_add(to.default_refund_cost_msat())
+}
+
+/// The part of [`default_upfront_fee_msat`] given back once the hop
+/// settles: refunding the outgoing HTLC, which a settled hop never does.
+pub fn default_upfront_refund_msat(to: &NetworkId) -> u64 {
+    to.default_refund_cost_msat()
+}
+
+/// The fixed fees of a hop from `from` to `to` by default, base and
+/// upfront.
+pub fn default_fixed_fee_msat(from: &NetworkId, to: &NetworkId) -> u64 {
+    default_base_fee_msat(from).saturating_add(default_upfront_fee_msat(to))
+}
+
 /// Hops a payer leaves out of its routes for charging too much.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HopLimits {
     /// Highest proportional fee, in ppm: 2% by default.
     pub max_fee_ppm: u64,
     /// Highest fixed fee, the base fee plus the upfront fee at
-    /// [`UPFRONT_FEE_WEIGHT`], as a multiple of the default base fee of
-    /// the hop's outgoing network ([`NetworkId::default_base_fee_msat`],
-    /// at least 1 sat): 3 by default.
+    /// [`UPFRONT_FEE_WEIGHT`], as a multiple of the hop's default fixed
+    /// fee ([`default_fixed_fee_msat`], at least 1 sat): 3 by default.
     pub max_fixed_fee_multiple: u64,
 }
 
@@ -488,9 +514,9 @@ impl HopLimits {
         max_fixed_fee_multiple: u64::MAX,
     };
 
-    /// The most fixed fee a hop sending on `to` may charge.
-    pub fn max_fixed_fee_msat(&self, to: &NetworkId) -> u64 {
-        to.default_base_fee_msat()
+    /// The most fixed fee a hop from `from` to `to` may charge.
+    pub fn max_fixed_fee_msat(&self, from: &NetworkId, to: &NetworkId) -> u64 {
+        default_fixed_fee_msat(from, to)
             .max(1000)
             .saturating_mul(self.max_fixed_fee_multiple)
     }
@@ -500,7 +526,7 @@ impl HopLimits {
         let fixed = hop
             .fee_base_msat
             .saturating_add(hop.weighted_upfront_fee_msat());
-        hop.fee_ppm <= self.max_fee_ppm && fixed <= self.max_fixed_fee_msat(&hop.to)
+        hop.fee_ppm <= self.max_fee_ppm && fixed <= self.max_fixed_fee_msat(&hop.from, &hop.to)
     }
 }
 
@@ -1259,15 +1285,22 @@ mod tests {
     #[test]
     fn leaves_out_hops_charging_more_than_the_limits() {
         let limits = HopLimits::default();
-        // 3 times cashu's default base fee of 1 sat.
+        let id = |id: &str| NetworkId(id.into());
+        // 3 times cashu's default funding cost of 1 sat.
         assert_eq!(
-            limits.max_fixed_fee_msat(&NetworkId("cashu::b".into())),
+            limits.max_fixed_fee_msat(&id("cashu::a"), &id("cashu::b")),
             3_000
         );
-        // Networks whose default base fee is zero count 1 sat.
+        // Hops whose default fixed fee is zero count 1 sat.
         assert_eq!(
-            limits.max_fixed_fee_msat(&NetworkId("arkade".into())),
+            limits.max_fixed_fee_msat(&id("fedimint::f"), &id("arkade")),
             3_000
+        );
+        // Bitcoin to Liquid: claiming on Bitcoin, funding and refunding
+        // on Liquid.
+        assert_eq!(
+            limits.max_fixed_fee_msat(&id("bitcoin"), &id("liquid")),
+            3 * (250_000 + 2 * 27_000)
         );
         let graph = [
             // 2% and 1 sat: allowed.

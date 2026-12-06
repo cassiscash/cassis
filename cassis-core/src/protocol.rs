@@ -21,10 +21,12 @@
 //! [`RouteAnnouncement::upfront_fee_msat`](crate::routing::RouteAnnouncement::upfront_fee_msat))
 //! from credits the payer holds with it, for every hop it EXECUTEs
 //! and funds an outgoing HTLC for, whether the payment then succeeds or
-//! not (see [`FailReason::keeps_upfront_fee`]). PREPARE answers with the
-//! payer's credits ([`Prepared`]) and, when they fall short, with what
-//! adding to them takes: the payer pays the router an invoice it builds
-//! itself from an [`UpfrontMetadata`] and its hash.
+//! not (see [`FailReason::keeps_upfront_fee`]), less the part paying for
+//! a refund ([`Prepared::upfront_refund_msat`]) once the hop settles.
+//! PREPARE answers with the payer's credits ([`Prepared`]) and, when
+//! they fall short, with what adding to them takes: the payer pays the
+//! router an invoice it builds itself from an [`UpfrontMetadata`] and
+//! its hash.
 //!
 //! Every request is one JSON message on its own stream, answered by
 //! exactly one [`Response`]. EXECUTE and COMMIT may have to wait for
@@ -882,6 +884,11 @@ pub struct Prepared {
     pub target: InvoiceTarget,
     /// The upfront fee EXECUTE charges for the hop, in msat.
     pub upfront_fee_msat: u64,
+    /// The part of [`Prepared::upfront_fee_msat`] that pays for
+    /// refunding the outgoing HTLC, in msat: given back to the credits
+    /// as soon as the router learns the preimage, since a hop that
+    /// settles never refunds.
+    pub upfront_refund_msat: u64,
     /// The payer's credits with the router, in msat: what it bought,
     /// less what the hops it EXECUTEd were charged. The PREPAREs still
     /// waiting for their EXECUTE hold their upfront fee out of them
@@ -1152,6 +1159,7 @@ mod tests {
                 invoice: "lnbc...".into(),
             },
             upfront_fee_msat: 1_000,
+            upfront_refund_msat: 0,
             upfront_credits_msat: 0,
             upfront_payment_hash: Some(issued.preimage(&[9; 32]).sha256()),
             upfront_payment_metadata: Some(encoded),

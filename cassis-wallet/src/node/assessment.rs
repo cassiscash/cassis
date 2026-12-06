@@ -4,7 +4,12 @@
 //!
 //! **Credits.** The payer expects what it bought, less one upfront fee
 //! per hop the router EXECUTEd and may have funded an outgoing HTLC for
-//! (see [`FailReason::keeps_upfront_fee`](cassis_core::protocol::FailReason::keeps_upfront_fee)). A router reporting other credits within
+//! (see [`FailReason::keeps_upfront_fee`](cassis_core::protocol::FailReason::keeps_upfront_fee)),
+//! plus the refund part of the fee of every hop that settled
+//! ([`Prepared::upfront_refund_msat`](cassis_core::protocol::Prepared::upfront_refund_msat)).
+//! The router gives that back once it learns the preimage: the payer
+//! takes any of it the credits reported show, and expects all of it
+//! [`REFUND_GRACE_SECS`] after the payment succeeded. A router reporting other credits within
 //! one upfront fee of that (a DISCARD or an EXECUTE answer lost on the
 //! way, say) is taken at its word, and the tweak recorded; further off,
 //! or tweaked again within [`TWEAK_MIN_ATTEMPTS`] executed attempts, it
@@ -29,8 +34,8 @@
 //! ([`BLACKLISTING_DEMERITS`]).
 
 use crate::db::{
-    BalanceTweak, Blacklisting, RoutedPayment, RouterAssessment, RouterKey, UpfrontAccount,
-    UpfrontPaymentRecord,
+    BalanceTweak, Blacklisting, OwedRefund, RoutedPayment, RouterAssessment, RouterKey,
+    UpfrontAccount, UpfrontPaymentRecord,
 };
 
 /// Events kept per list.
@@ -44,6 +49,10 @@ pub const BLACKLIST_SECS: u64 = 24 * 60 * 60;
 pub const MIN_UPFRONT_PAYMENT_MSAT: u64 = 20_000;
 /// Upfront fees' worth of credits bought from a router not yet trusted.
 pub const BASE_PREPAYMENT_MULTIPLE: u64 = 5;
+/// How long after a payment succeeded a router may take to give the
+/// refund part of its upfront fee back: it learns the preimage from
+/// the payer right away, else once the next hop claims.
+pub const REFUND_GRACE_SECS: u64 = 60 * 60;
 /// How fast the history is forgotten.
 pub const HALF_LIFE_SECS: u64 = 14 * 24 * 60 * 60;
 /// Demerits of a PREPARE failure: nothing was locked yet.
@@ -86,6 +95,7 @@ impl RouterAssessment {
             execute_failures: Vec::new(),
             upfront_payments: Vec::new(),
             accounts: Vec::new(),
+            owed_refunds: Vec::new(),
             balance_tweaks: Vec::new(),
             blacklisted_until: None,
             blacklistings: Vec::new(),
@@ -125,9 +135,12 @@ impl RouterAssessment {
         now: u64,
     ) -> Reconciled {
         let Some(expected) = self.expected_credits(payer) else {
+            self.owed_refunds.retain(|owed| owed.payer != *payer);
             self.set_expected_credits(payer, reported);
             return Reconciled::Agreed;
         };
+        let expected = expected.saturating_add(self.given_back(payer, reported, expected, now));
+        self.set_expected_credits(payer, expected);
         if reported == expected {
             return Reconciled::Agreed;
         }
@@ -195,6 +208,47 @@ impl RouterAssessment {
         let reason = format!("{demerits:.1} demerits since its last blacklisting");
         self.blacklist(reason.clone(), now);
         Some(reason)
+    }
+
+    /// How much of the refunds owed to `payer` to count as given back,
+    /// for credits `reported` against `expected`: what they show, but
+    /// at least those past [`REFUND_GRACE_SECS`]. Those counted are no
+    /// longer owed, the oldest first.
+    fn given_back(&mut self, payer: &[u8; 32], reported: u64, expected: u64, now: u64) -> u64 {
+        let owed = |due: bool| -> u64 {
+            self.owed_refunds
+                .iter()
+                .filter(|owed| owed.payer == *payer)
+                .filter(|owed| !due || owed.at.saturating_add(REFUND_GRACE_SECS) <= now)
+                .map(|owed| owed.amount_msat)
+                .fold(0, u64::saturating_add)
+        };
+        let given = reported
+            .saturating_sub(expected)
+            .clamp(owed(true), owed(false));
+        let mut left = given;
+        self.owed_refunds.retain_mut(|owed| {
+            if owed.payer != *payer || left == 0 {
+                return true;
+            }
+            let taken = owed.amount_msat.min(left);
+            left -= taken;
+            owed.amount_msat -= taken;
+            owed.amount_msat > 0
+        });
+        given
+    }
+
+    /// A hop through the router for `payer` settled: it owes the refund
+    /// part of its upfront fee, `upfront_refund_msat`, back.
+    pub fn settled(&mut self, payer: &[u8; 32], upfront_refund_msat: u64, now: u64) {
+        if upfront_refund_msat > 0 {
+            self.owed_refunds.push(OwedRefund {
+                payer: *payer,
+                amount_msat: upfront_refund_msat,
+                at: now,
+            });
+        }
     }
 
     /// Leave the router out of routes, for longer the more often it was.
@@ -361,6 +415,36 @@ mod tests {
         ));
         assert!(router.blacklisted(20));
         assert!(!router.blacklisted(20 + DAY));
+    }
+
+    #[test]
+    fn expects_the_refund_part_back_after_a_settled_hop() {
+        let mut router = RouterAssessment::new([2; 32]);
+        assert_eq!(router.reconcile(&PAYER, 0, 2_000, 0), Reconciled::Agreed);
+        bought(&mut router, 20_000);
+        // Two hops charged 2 sat each, of which 1 sat pays for a refund.
+        router.executed(&PAYER, 2_000);
+        router.executed(&PAYER, 2_000);
+        router.settled(&PAYER, 1_000, 100);
+        router.settled(&PAYER, 1_000, 200);
+        // Not given back yet, within the grace: as expected.
+        assert_eq!(
+            router.reconcile(&PAYER, 16_000, 2_000, 300),
+            Reconciled::Agreed
+        );
+        // One given back: taken, the other still owed.
+        assert_eq!(
+            router.reconcile(&PAYER, 17_000, 2_000, 400),
+            Reconciled::Agreed
+        );
+        assert_eq!(router.expected_credits(&PAYER), Some(17_000));
+        assert_eq!(router.owed_refunds.len(), 1);
+        // The other one past the grace and still not given back: off.
+        assert_eq!(
+            router.reconcile(&PAYER, 17_000, 2_000, 200 + REFUND_GRACE_SECS),
+            Reconciled::Followed
+        );
+        assert!(router.owed_refunds.is_empty());
     }
 
     #[test]

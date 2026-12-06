@@ -22,9 +22,10 @@
 //! [[routes]]
 //! from = "cashu::mint.example"
 //! to = "lightning"
-//! fee_base_msat = 0                # else the default for `to`
+//! fee_base_msat = 0                # in the HTLC; else claiming on `from`
 //! fee_ppm = 500
-//! # upfront = true                 # charge the base fee from payers' upfront credits
+//! # upfront_fee_msat = 2000        # from payers' upfront credits; else funding and refunding on `to`
+//! # upfront_refund_msat = 0        # of which given back once the hop settles; else refunding on `to`
 //! # incoming_delta_secs = 3600     # else what the two networks need
 //! # test_money = true
 //!
@@ -38,7 +39,7 @@ pub use cassis_admin::AdminConfig;
 use cassis_admin::config::write_private;
 use cassis_core::NetworkId;
 use cassis_core::keys::{NodeKeys, generate_mnemonic};
-use cassis_core::routing::DEFAULT_NOSTR_RELAYS;
+use cassis_core::routing::{self, DEFAULT_NOSTR_RELAYS};
 use cassis_routerd::router::{RouteOffer, RoutingPolicy};
 pub use cassis_wallet::config::NetworkConfig;
 use cassis_wallet::config::parse_secret;
@@ -81,8 +82,8 @@ pub struct Config {
 pub struct RouteConfig {
     pub from: String,
     pub to: String,
-    /// The base fee of the hop, in msat; else the default for `to`
-    /// (see [`NetworkId::default_base_fee_msat`]).
+    /// The base fee of the hop, in msat; else the default for `from`
+    /// (see [`routing::default_base_fee_msat`]).
     #[serde(default)]
     pub fee_base_msat: Option<u64>,
     pub fee_ppm: u64,
@@ -92,18 +93,40 @@ pub struct RouteConfig {
     /// Mark the route's announcement as test money.
     #[serde(default)]
     pub test_money: bool,
-    /// Charge the base fee from the payer's upfront credits, for every
-    /// hop EXECUTEd, instead of in the HTLC.
+    /// Charged from the payer's upfront credits for every hop that
+    /// funds its outgoing HTLC, in msat; else the default for `to` (see
+    /// [`routing::default_upfront_fee_msat`]).
     #[serde(default)]
-    pub upfront: bool,
+    pub upfront_fee_msat: Option<u64>,
+    /// The part of the upfront fee given back once the hop settles, in
+    /// msat; else the default for `to` (see
+    /// [`routing::default_upfront_refund_msat`]).
+    #[serde(default)]
+    pub upfront_refund_msat: Option<u64>,
 }
 
 impl RouteConfig {
-    /// The configured base fee, else the default for the route's `to`
+    /// The configured base fee, else the default for the route's `from`
     /// network.
     pub fn base_fee_msat(&self) -> u64 {
         self.fee_base_msat.unwrap_or_else(|| {
-            NetworkId::parse(&self.to).map_or(0, |to| to.default_base_fee_msat())
+            NetworkId::parse(&self.from).map_or(0, |from| routing::default_base_fee_msat(&from))
+        })
+    }
+
+    /// The configured upfront fee, else the default for the route's `to`
+    /// network.
+    pub fn upfront_fee_msat(&self) -> u64 {
+        self.upfront_fee_msat.unwrap_or_else(|| {
+            NetworkId::parse(&self.to).map_or(0, |to| routing::default_upfront_fee_msat(&to))
+        })
+    }
+
+    /// The configured refund part of the upfront fee, else the default
+    /// for the route's `to` network.
+    pub fn upfront_refund_msat(&self) -> u64 {
+        self.upfront_refund_msat.unwrap_or_else(|| {
+            NetworkId::parse(&self.to).map_or(0, |to| routing::default_upfront_refund_msat(&to))
         })
     }
 }
@@ -224,7 +247,8 @@ impl Config {
                     incoming_delta_secs: route.incoming_delta_secs,
                     nostr_relays: self.nostr_relays.clone(),
                     test_money: route.test_money,
-                    upfront: route.upfront,
+                    upfront_fee_msat: route.upfront_fee_msat(),
+                    upfront_refund_msat: route.upfront_refund_msat(),
                 })
             })
             .collect::<Result<_, String>>()?;
@@ -296,9 +320,10 @@ fn write_new(path: &Path) -> Result<(), String> {
 # [[routes]]
 # from = "cashu::mint.example"
 # to = "arkade"
-# fee_base_msat = 0                # else the default for `to`
+# fee_base_msat = 0                # in the HTLC; else claiming on `from`
 # fee_ppm = 500
-# upfront = true                   # charge the base fee from payers' upfront credits
+# upfront_fee_msat = 2000          # from payers' upfront credits; else funding and refunding on `to`
+# upfront_refund_msat = 0          # of which given back once the hop settles; else refunding on `to`
 # test_money = true
 #
 # The admin interface: open over HTTP on loopback, and over iroh to the

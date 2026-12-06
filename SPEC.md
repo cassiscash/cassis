@@ -58,10 +58,34 @@ the payer PREPAREs from, once for every hop it EXECUTEs and funds an
 outgoing HTLC for, whatever comes of the payment. The fee is not part
 of the HTLC amounts.
 
+By default a route's fees cover what its HTLCs cost the router:
+
+- the base fee, paid in the HTLC and so only on success, covers
+  claiming the incoming HTLC: the claim cost of `from`;
+- the upfront fee covers funding the outgoing HTLC and refunding it:
+  the funding and refund costs of `to`.
+
+| Network kind                      | Funding  | Refund   | Claim    |
+|-----------------------------------|----------|----------|----------|
+| Bitcoin                           | 250 sat  | 250 sat  | 250 sat  |
+| Liquid                            | 27 sat   | 27 sat   | 27 sat   |
+| Rootstock                         | 50 sat   | 50 sat   | 50 sat   |
+| Citrea                            | 10 sat   | 10 sat   | 10 sat   |
+| WBTC on Solana, WBTC on Starknet  | 25 sat   | 25 sat   | 0        |
+| Lightning                         | 2 sat    | 0        | 0        |
+| Cashu                             | 1 sat    | 0        | 0        |
+| Fedimint, Arkade                  | 0        | 0        | 0        |
+
+A hop that settles never refunds, so the part of the upfront fee that
+pays for a refund is given back to the credits as soon as the router
+learns the preimage.
+
 A PREPARE the router accepts answers with:
 
 - `target`: what the incoming HTLC locks to;
 - `upfront_fee_msat`: what EXECUTE will charge, at most the announced;
+- `upfront_refund_msat`: the part of it given back once the router
+  learns the preimage;
 - `upfront_credits_msat`: the payer's credits, bought less charged;
 - when the credits, less the fees the payer's other pending PREPAREs
   hold, do not cover the fee: `upfront_payment_hash` and
@@ -75,7 +99,11 @@ it funds the outgoing HTLC gives the fee back: it was not forwarded
 one did not start or was refused (`InvalidOutgoingTarget`,
 `JournalingFailed`, `OutgoingFundingRefused`). It keeps the fee once
 it may have funded one (`InterruptedWhileFunding`,
-`PreimageNotReceived`, `ClaimFailed`, or `Executed`).
+`PreimageNotReceived`, `ClaimFailed`, or `Executed`), less
+`upfront_refund_msat` once it learns the preimage.
+
+The payer expects the credits to show the refund parts of the hops
+that settled within an hour of the payment succeeding.
 
 To buy credits the payer pays the router an invoice it builds itself:
 direct, unsigned, payable at the PREPARE `target` (any network but

@@ -7,12 +7,14 @@
 //! the preimage shows up downstream, refund the outgoing one once it
 //! expires.
 //!
-//! A route may take its base fee upfront ([`RouteOffer::upfront`]):
+//! A route may charge an upfront fee ([`RouteOffer::upfront_fee_msat`]):
 //! from the credits the payer holds here ([`Account`]), for every hop
 //! it funds an outgoing HTLC for, whatever comes of the hop. PREPARE
 //! holds the fee out of the credits, or names an upfront payment to buy
 //! more with; EXECUTE charges it, and a hop failing before it funds the
-//! outgoing HTLC gives it back ([`FailReason::keeps_upfront_fee`]). Upfront
+//! outgoing HTLC gives it back ([`FailReason::keeps_upfront_fee`]), one
+//! learning the preimage its refund part
+//! ([`RouteOffer::upfront_refund_msat`]). Upfront
 //! payments are paid to this node as invoices it keeps no record of,
 //! which [`UpfrontReceiver`] recognises by their [`UpfrontMetadata`].
 
@@ -68,9 +70,12 @@ pub struct RouteOffer {
     pub nostr_relays: Vec<String>,
     /// Mark the announcement as test money ([`routing::TEST_MONEY_TAG`]).
     pub test_money: bool,
-    /// Charge the base fee from the payer's upfront credits, for every
-    /// hop EXECUTEd, instead of in the HTLC.
-    pub upfront: bool,
+    /// Charged from the payer's upfront credits for every hop that
+    /// funds its outgoing HTLC, instead of in the HTLC.
+    pub upfront_fee_msat: u64,
+    /// The part of [`RouteOffer::upfront_fee_msat`] given back once the
+    /// hop settles: what refunding the outgoing HTLC would have cost.
+    pub upfront_refund_msat: u64,
 }
 
 impl RouteOffer {
@@ -81,20 +86,14 @@ impl RouteOffer {
             .unwrap_or_else(|| hop_delta_secs(incoming, &self.to))
     }
 
-    /// The base fee taken in the HTLC.
-    pub fn htlc_base_fee_msat(&self) -> u64 {
-        if self.upfront { 0 } else { self.fee_base_msat }
-    }
-
-    /// The fee charged from the payer's upfront credits.
-    pub fn upfront_fee_msat(&self) -> u64 {
-        if self.upfront { self.fee_base_msat } else { 0 }
-    }
-
-    /// `from -> to` at the default fees, on the default relays.
+    /// `from -> to` at the default fees, on the default relays: the
+    /// claim cost of `from` as the base fee, and the funding and refund
+    /// costs of `to` upfront.
     pub fn new(from: NetworkId, to: NetworkId) -> Self {
         Self {
-            fee_base_msat: to.default_base_fee_msat(),
+            fee_base_msat: routing::default_base_fee_msat(&from),
+            upfront_fee_msat: routing::default_upfront_fee_msat(&to),
+            upfront_refund_msat: routing::default_upfront_refund_msat(&to),
             from,
             to,
             fee_ppm: 500,
@@ -104,7 +103,6 @@ impl RouteOffer {
                 .map(|relay| relay.to_string())
                 .collect(),
             test_money: false,
-            upfront: false,
         }
     }
 }
@@ -165,6 +163,8 @@ struct Reservation {
     answer: Option<Prepared>,
     /// What EXECUTE charges from the payer's upfront credits.
     upfront_fee_msat: u64,
+    /// The part of it given back once the hop settles.
+    upfront_refund_msat: u64,
     /// Held out of the payer's credits, which covered it at PREPARE.
     hold_msat: u64,
     expires_at: u64,
@@ -312,9 +312,9 @@ impl Router {
                 iroh_relay: relay.clone(),
                 from: route.from.clone(),
                 to: route.to.clone(),
-                fee_base_msat: route.htlc_base_fee_msat(),
+                fee_base_msat: route.fee_base_msat,
                 fee_ppm: route.fee_ppm,
-                upfront_fee_msat: route.upfront_fee_msat(),
+                upfront_fee_msat: route.upfront_fee_msat,
                 incoming_delta_secs: route.incoming_delta_secs(incoming.as_ref()),
                 min_htlc_msat: incoming.min_htlc_msat().max(outgoing.min_htlc_msat()),
                 test_money: route.test_money,
@@ -407,11 +407,12 @@ impl Router {
                 )
             })?;
         let fee = routing::fee_msat(
-            route.htlc_base_fee_msat(),
+            route.fee_base_msat,
             route.fee_ppm,
             prepare.outgoing_amount_msat,
         );
-        let upfront_fee_msat = route.upfront_fee_msat();
+        let upfront_fee_msat = route.upfront_fee_msat;
+        let upfront_refund_msat = route.upfront_refund_msat.min(upfront_fee_msat);
         if prepare.amount_msat - prepare.outgoing_amount_msat < fee {
             return Err(format!("fee below the announced {fee} msat"));
         }
@@ -489,6 +490,7 @@ impl Router {
                     owner: peer,
                     answer: None,
                     upfront_fee_msat,
+                    upfront_refund_msat,
                     hold_msat: 0,
                     expires_at: now + RESERVATION_TTL_SECS,
                 },
@@ -549,6 +551,7 @@ impl Router {
                 let answer = Prepared {
                     target,
                     upfront_fee_msat,
+                    upfront_refund_msat,
                     upfront_credits_msat: credits,
                     upfront_payment_hash: upfront_payment.as_ref().map(|(hash, _)| *hash),
                     upfront_payment_metadata: upfront_payment.map(|(_, metadata)| metadata),
@@ -616,7 +619,7 @@ impl Router {
     /// Turn the reservation of `execute` into a journaled hop and
     /// forward it in the background.
     async fn start_hop(&self, execute: Execute, peer: PublicKey) -> Result<(), String> {
-        let (prepare, target, upfront_fee_msat) = {
+        let (prepare, target, upfront_fee_msat, upfront_refund_msat) = {
             let mut reservations = self.0.reservations.lock().await;
             match reservations.get(&execute.operation_id) {
                 Some(reservation)
@@ -632,6 +635,7 @@ impl Router {
                 reservation.prepare,
                 reservation.answer.expect("checked above").target,
                 reservation.upfront_fee_msat,
+                reservation.upfront_refund_msat,
             )
         };
         let checked = if prepare.outgoing_expiry <= unix_now() {
@@ -677,6 +681,7 @@ impl Router {
             outgoing_network: hop.outgoing_network.clone(),
             amount_msat: prepare.amount_msat,
             upfront_fee_msat,
+            upfront_refund_msat,
             outcome: AttemptOutcome::InFlight,
             at: hop.created_at,
         };
@@ -908,10 +913,25 @@ impl Router {
             return;
         }
         hop.preimage = Some(settle.preimage.0);
-        if let Err(error) = self.db().hops().update(&hop) {
-            warn!("saving hop {id}: {error}");
-        }
+        self.save_preimage(&hop);
         self.claim(&hop).await;
+    }
+
+    /// Journal the preimage `hop` just learned, giving its payer the
+    /// refund part of the upfront fee back: the hop settles, so its
+    /// outgoing HTLC is never refunded.
+    fn save_preimage(&self, hop: &Hop) {
+        let saved = self.db().write(|tx| {
+            tx.hops().update(hop)?;
+            if let Some(mut account) = tx.accounts().get(AccountKey(hop.owner))? {
+                account.settling(hop.operation_id.0);
+                tx.accounts().update(&account)?;
+            }
+            Ok::<_, orangedb::Error>(())
+        });
+        if let Err(error) = saved {
+            warn!("saving hop {}: {error}", OperationId(hop.operation_id.0));
+        }
     }
 
     /// Drop reservations whose EXECUTE never came.
@@ -1068,9 +1088,7 @@ impl Router {
                         hop.outgoing_network
                     );
                     hop.preimage = Some(preimage.0);
-                    if let Err(error) = self.db().hops().update(&hop) {
-                        warn!("saving hop {}: {error}", OperationId(id.0));
-                    }
+                    self.save_preimage(&hop);
                 }
                 Outcome::Refunded => {
                     return self.fail(&hop, FailReason::PreimageNotReceived, true).await;

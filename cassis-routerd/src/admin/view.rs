@@ -8,7 +8,7 @@ use crate::config::{Config, RouteConfig};
 use cassis_admin::view::{act, ago, fact, field, number, options, short_hash, submit};
 use cassis_core::NetworkId;
 use cassis_core::OperationId;
-use cassis_core::routing::{ANNOUNCEMENT_MAX_AGE_SECS, route_d_tag};
+use cassis_core::routing::{self, ANNOUNCEMENT_MAX_AGE_SECS, route_d_tag};
 use cassis_routerd::db::{Hop, HopState};
 use cassis_wallet::stored::StoredFailReason;
 use hypereffect::vtree::{Node, badge, card, checkbox, column, list, row, select, tab, text};
@@ -88,9 +88,10 @@ fn route_values(route: &RouteConfig) -> Value {
     json!({
         "fee_base_msat": route.base_fee_msat(),
         "fee_ppm": route.fee_ppm,
+        "upfront_fee_msat": route.upfront_fee_msat(),
+        "upfront_refund_msat": route.upfront_refund_msat(),
         "incoming_delta_secs": route.incoming_delta_secs,
         "test_money": route.test_money,
-        "upfront": route.upfront,
     })
 }
 
@@ -99,17 +100,24 @@ pub fn new_drafts(config: &Config) -> Map<String, Value> {
     let mut ids = config.networks.keys();
     let from = ids.next().cloned().unwrap_or_default();
     let to = ids.next().cloned().unwrap_or_default();
-    let base = NetworkId::parse(&to).map_or(0, |id| id.default_base_fee_msat());
+    let fee = |pick: fn(&NetworkId, &NetworkId) -> u64| match (
+        NetworkId::parse(&from),
+        NetworkId::parse(&to),
+    ) {
+        (Ok(from), Ok(to)) => pick(&from, &to),
+        _ => 0,
+    };
     let mut drafts = Map::new();
     drafts.insert(
         "new_route".into(),
         json!({
             "from": from,
             "to": to,
-            "fee_base_msat": base,
+            "fee_base_msat": fee(|from, _| routing::default_base_fee_msat(from)),
             "fee_ppm": 500,
+            "upfront_fee_msat": fee(|_, to| routing::default_upfront_fee_msat(to)),
+            "upfront_refund_msat": fee(|_, to| routing::default_upfront_refund_msat(to)),
             "test_money": false,
-            "upfront": false,
         }),
     );
     drafts
@@ -243,7 +251,6 @@ fn routes(ctx: &Context) -> Node {
                     &d("incoming_delta_secs"),
                 )
                 .placeholder("what the networks need"),
-                upfront(&el(""), &d("")),
                 test_money(&el(""), &d("")),
                 row(el("actions")).children([
                     submit(
@@ -281,7 +288,6 @@ fn routes(ctx: &Context) -> Node {
                     .options(networks),
             ]),
             fees("route/new/", "d.new_route."),
-            upfront("route/new/", "d.new_route."),
             test_money("route/new/", "d.new_route."),
             submit(
                 "route/new/add",
@@ -315,14 +321,17 @@ fn fees(el: &str, d: &str) -> Node {
             "Proportional fee (ppm)",
             &format!("{d}fee_ppm"),
         ),
+        number(
+            format!("{el}upfront_fee_msat"),
+            "Upfront fee (msat)",
+            &format!("{d}upfront_fee_msat"),
+        ),
+        number(
+            format!("{el}upfront_refund_msat"),
+            "Given back on success (msat)",
+            &format!("{d}upfront_refund_msat"),
+        ),
     ])
-}
-
-/// A route's switch to charge its base fee upfront, like [`fees`].
-fn upfront(el: &str, d: &str) -> Node {
-    checkbox(format!("{el}upfront"))
-        .label("Upfront: charge the base fee from payers' upfront credits")
-        .bind(format!("{d}upfront"))
 }
 
 /// A route's test money switch, like [`fees`].

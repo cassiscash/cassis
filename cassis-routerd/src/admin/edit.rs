@@ -22,8 +22,8 @@ pub fn settings(doc: &mut DocumentMut, args: &Args) -> Result<(), String> {
 }
 
 /// Adds `from -> to` if missing, at the default fees unless given.
-/// Fields: `fee_base_msat`, `fee_ppm`, `incoming_delta_secs`,
-/// `test_money`, `upfront`.
+/// Fields: `fee_base_msat`, `fee_ppm`, `upfront_fee_msat`,
+/// `upfront_refund_msat`, `incoming_delta_secs`, `test_money`.
 pub fn route(
     doc: &mut DocumentMut,
     from: &NetworkId,
@@ -43,12 +43,25 @@ pub fn route(
                 toml_edit::value(toml_int(defaults.fee_base_msat)?),
             );
             route.insert("fee_ppm", toml_edit::value(toml_int(defaults.fee_ppm)?));
+            route.insert(
+                "upfront_fee_msat",
+                toml_edit::value(toml_int(defaults.upfront_fee_msat)?),
+            );
+            route.insert(
+                "upfront_refund_msat",
+                toml_edit::value(toml_int(defaults.upfront_refund_msat)?),
+            );
             routes.push(route);
             routes.len() - 1
         }
     };
     let route = routes.get_mut(at).expect("found or pushed");
-    for key in ["fee_base_msat", "fee_ppm"] {
+    for key in [
+        "fee_base_msat",
+        "fee_ppm",
+        "upfront_fee_msat",
+        "upfront_refund_msat",
+    ] {
         match args.number(key)? {
             Some(None) => return Err(format!("{key} is required")),
             fee => put_number(route, key, fee)?,
@@ -59,10 +72,8 @@ pub fn route(
         "incoming_delta_secs",
         args.number("incoming_delta_secs")?,
     )?;
-    for key in ["test_money", "upfront"] {
-        if let Some(flag) = args.flag(key)? {
-            put(route, key, flag.filter(|b| *b).map(Value::from));
-        }
+    if let Some(flag) = args.flag("test_money")? {
+        put(route, "test_money", flag.filter(|b| *b).map(Value::from));
     }
     Ok(())
 }

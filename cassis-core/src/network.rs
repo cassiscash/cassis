@@ -238,25 +238,50 @@ impl NetworkId {
         }
     }
 
-    /// The base fee a hop sending on this network charges by default,
-    /// in msat: what funding an HTLC here costs it, and refunding it if
-    /// the payment fails. The router's operator can override it per
-    /// route.
-    pub fn default_base_fee_msat(&self) -> u64 {
-        const SAT: u64 = 1000;
+    /// What funding an HTLC on this network costs by default, in msat:
+    /// part of the default upfront fee of a hop sending on it.
+    pub fn default_funding_cost_msat(&self) -> u64 {
         match self.kind() {
-            "bitcoin" => 500 * SAT,
-            "liquid" => 54 * SAT,
-            "rootstock" => 100 * SAT,
-            "citrea" => 20 * SAT,
-            "starknet-wbtc" | "solana-wbtc" => 50 * SAT,
+            "bitcoin" => 250 * SAT,
+            "liquid" => 27 * SAT,
+            "rootstock" => 50 * SAT,
+            "citrea" => 10 * SAT,
+            "starknet-wbtc" | "solana-wbtc" => 25 * SAT,
             "lightning" => 2 * SAT,
             "cashu" => SAT,
-            "fedimint" | "arkade" => 0,
+            _ => 0,
+        }
+    }
+
+    /// What refunding an HTLC on this network costs by default, in msat,
+    /// paid only when the payment fails: the part of the default upfront
+    /// fee of a hop sending on it given back once the hop settles.
+    pub fn default_refund_cost_msat(&self) -> u64 {
+        match self.kind() {
+            "bitcoin" => 250 * SAT,
+            "liquid" => 27 * SAT,
+            "rootstock" => 50 * SAT,
+            "citrea" => 10 * SAT,
+            "starknet-wbtc" | "solana-wbtc" => 25 * SAT,
+            _ => 0,
+        }
+    }
+
+    /// What claiming an HTLC on this network costs by default, in msat,
+    /// paid only when the payment succeeds: the default base fee of a
+    /// hop receiving on it.
+    pub fn default_claim_cost_msat(&self) -> u64 {
+        match self.kind() {
+            "bitcoin" => 250 * SAT,
+            "liquid" => 27 * SAT,
+            "rootstock" => 50 * SAT,
+            "citrea" => 10 * SAT,
             _ => 0,
         }
     }
 }
+
+const SAT: u64 = 1000;
 
 /// `localhost`, `127.0.0.1` or `::1`, with or without port and brackets.
 fn is_loopback_host(host: &str) -> bool {
@@ -1137,15 +1162,24 @@ mod tests {
     }
 
     #[test]
-    fn default_base_fee_uses_the_kind() {
-        let fee = |id: &str| NetworkId(id.into()).default_base_fee_msat();
-        assert_eq!(fee("bitcoin"), 500_000);
-        assert_eq!(fee("liquid::testnet"), 54_000);
-        assert_eq!(fee("rootstock"), 100_000);
-        assert_eq!(fee("cashu::localhost"), 1_000);
-        assert_eq!(fee("lightning"), 2_000);
-        assert_eq!(fee("fedimint::fed1q"), 0);
-        assert_eq!(fee("arkade::mutinynet"), 0);
+    fn default_costs_use_the_kind() {
+        let costs = |id: &str| {
+            let id = NetworkId(id.into());
+            (
+                id.default_funding_cost_msat(),
+                id.default_refund_cost_msat(),
+                id.default_claim_cost_msat(),
+            )
+        };
+        assert_eq!(costs("bitcoin"), (250_000, 250_000, 250_000));
+        assert_eq!(costs("liquid::testnet"), (27_000, 27_000, 27_000));
+        assert_eq!(costs("rootstock"), (50_000, 50_000, 50_000));
+        assert_eq!(costs("citrea"), (10_000, 10_000, 10_000));
+        assert_eq!(costs("solana-wbtc"), (25_000, 25_000, 0));
+        assert_eq!(costs("cashu::localhost"), (1_000, 0, 0));
+        assert_eq!(costs("lightning"), (2_000, 0, 0));
+        assert_eq!(costs("fedimint::fed1q"), (0, 0, 0));
+        assert_eq!(costs("arkade::mutinynet"), (0, 0, 0));
     }
 
     #[test]

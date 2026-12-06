@@ -276,6 +276,18 @@ pub mod db_schema {
         pub expected_msat: u64,
     }
 
+    /// The refund part of an upfront fee a router owes back to the
+    /// credits under `payer`: a hop through it settled.
+    #[embed]
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct OwedRefund {
+        /// Iroh key.
+        pub payer: [u8; 32],
+        pub amount_msat: u64,
+        /// When the payment succeeded.
+        pub at: u64,
+    }
+
     /// A time the router reported other credits than expected, within
     /// one upfront fee, and the wallet took its word for it.
     #[embed]
@@ -314,6 +326,9 @@ pub mod db_schema {
         pub execute_failures: Vec<RoutedPayment>,
         pub upfront_payments: Vec<UpfrontPaymentRecord>,
         pub accounts: Vec<UpfrontAccount>,
+        /// All of them, oldest first, until the credits reported show
+        /// them.
+        pub owed_refunds: Vec<OwedRefund>,
         pub balance_tweaks: Vec<BalanceTweak>,
         /// Left out of routes until then.
         pub blacklisted_until: Option<u64>,

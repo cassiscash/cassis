@@ -8,7 +8,7 @@
 //! [payer]                          # hops left out of the routes paid over
 //! max_fee_ppm = 20000              # proportional fee above 2%
 //! max_fixed_fee_multiple = 3       # base fee + 1.2 * upfront fee above 3 times
-//!                                  # the default base fee of the hop's outgoing network
+//!                                  # the hop's default fixed fees
 //!
 //! [networks."cashu::mint.example"]
 //! mnemonic = "twelve words ..."    # wallet on this network, 12 or 24 words
@@ -68,7 +68,8 @@ pub struct PayerConfig {
     /// Highest proportional fee, in ppm.
     pub max_fee_ppm: Option<u64>,
     /// Highest base fee plus 1.2 times the upfront fee, as a multiple
-    /// of the default base fee of the hop's outgoing network.
+    /// of the hop's default fixed fees
+    /// ([`cassis_core::routing::default_fixed_fee_msat`]).
     pub max_fixed_fee_multiple: Option<u64>,
 }
 

@@ -760,9 +760,14 @@ impl Node {
         };
         self.complete_payment(hash, from, &first, preimage)?;
         info!("paid {}: preimage {preimage}", hash.short());
-        for (announcement, hop) in route.iter().zip(&hops) {
+        let now = unix_now();
+        for ((announcement, hop), prepared) in route.iter().zip(&hops).zip(&prepared) {
             let routed = hop.routed(None);
-            self.note(&announcement.node_pubkey, |a| a.succeeded(routed));
+            let refund = prepared.upfront_refund_msat;
+            self.note(&announcement.node_pubkey, |a| {
+                a.succeeded(routed);
+                a.settled(&payer, refund, now);
+            });
         }
 
         // Let every hop claim right away instead of waiting to observe
