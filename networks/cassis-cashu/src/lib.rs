@@ -937,7 +937,13 @@ pub fn htlc_amount_sat(amount_sat: u64, input_fee_ppk: u64) -> u64 {
         let fee = input_fee_sat(outputs.count_ones() as usize, input_fee_ppk);
         let needed = amount_sat.saturating_add(fee);
         if needed <= outputs {
-            return outputs;
+            // Fewer bits can make the fee drop below what was added.
+            let lower = input_fee_sat(needed.count_ones() as usize, input_fee_ppk);
+            return if needed < outputs && needed - lower >= amount_sat {
+                needed
+            } else {
+                outputs
+            };
         }
         outputs = needed;
     }

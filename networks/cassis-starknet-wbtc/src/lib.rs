@@ -864,10 +864,15 @@ mod tests {
     /// vector.
     #[test]
     fn grinds_keys_like_eip_2645() {
-        let seed: [u8; 32] = Felt::from_hex_unchecked(
-            "0x86F3E7293141F20A8BAFF320E8EE4ACCB9D4A4BF2B4D295E8CEE784DB46E0519",
+        // Above the field's prime, so not a `Felt`.
+        let seed: [u8; 32] = BigUint::parse_bytes(
+            b"86F3E7293141F20A8BAFF320E8EE4ACCB9D4A4BF2B4D295E8CEE784DB46E0519",
+            16,
         )
-        .to_bytes_be();
+        .expect("hex seed")
+        .to_bytes_be()
+        .try_into()
+        .expect("32 bytes");
         assert_eq!(
             grind_key(&seed),
             Felt::from_hex_unchecked(

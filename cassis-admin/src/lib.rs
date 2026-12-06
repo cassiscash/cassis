@@ -30,6 +30,8 @@
 //! `network.*` and `wallet.*` actions, its drafts and its updates go
 //! through the sessions of the interface.
 
+#![recursion_limit = "256"]
+
 mod args;
 pub mod config;
 mod http;

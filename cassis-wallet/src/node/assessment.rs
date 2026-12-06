@@ -501,7 +501,7 @@ mod tests {
 
     #[test]
     fn prepays_more_to_trusted_and_busy_routers() {
-        let now = 100 * DAY;
+        let now = 200 * DAY;
         let mut router = RouterAssessment::new([2; 32]);
         assert_eq!(router.prepayment_multiple(now), 5);
         // Ten successes spread over the last ten days: trusted.
