@@ -277,7 +277,7 @@ impl<L: Into<M>, M> From<StoredInvoiceTarget<L>> for super::StoredInvoiceTarget<
 }
 
 impl From<StoredPayeeGatewayReceiveAuthorization>
-    for super::v2::StoredPayeeGatewayReceiveAuthorization
+    for super::StoredPayeeGatewayReceiveAuthorization
 {
     fn from(authorization: StoredPayeeGatewayReceiveAuthorization) -> Self {
         Self {
@@ -291,7 +291,8 @@ impl From<StoredPayeeGatewayReceiveAuthorization>
             },
             payee: authorization.payee,
             gateway: authorization.gateway,
-            preimage_server: authorization.preimage_server,
+            preimage_threshold: 1,
+            preimage_servers: vec![authorization.preimage_server],
             description: authorization.description,
             valid_from: authorization.valid_from,
             valid_until: authorization.valid_until,

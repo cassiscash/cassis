@@ -15,7 +15,6 @@ use iroh_base::PublicKey;
 use std::convert::Infallible;
 
 pub mod v1;
-pub mod v2;
 
 /// A compressed secp256k1 public key: its parity byte and X coordinate.
 /// Stored as exactly 33 bytes, since serde and orangedb know arrays only
