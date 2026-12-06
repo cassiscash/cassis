@@ -1,42 +1,53 @@
 //! A preimage server: an always-online iroh node that picks the payment
 //! hashes of an offline payee's invoices and gives their preimages out
-//! only once a gateway paid the payee (see [`cassis_core::offline`]).
+//! only once a gateway paid the payee (see [`cassis_core::offline`]). It
+//! answers the requests of [`PreimageService`] on its own ALPN.
+//!
+//! The specification lets servers act as a group, any of which answers
+//! for all; this one is a group of its own, with a threshold of 1: it
+//! takes authorizations naming it alone.
 //!
 //! * The payee, or the gateway it authorized, asks for a payment hash
-//!   ([`Request::PreimageIssue`]) under the payee's signed
+//!   ([`PreimageRequest::PreimageIssue`]) under the payee's signed
 //!   [`PayeeGatewayReceiveAuthorization`], for an invoice of some amount and
 //!   metadata. The server keeps no record of it: the preimage is an
 //!   HMAC, keyed by a secret only the server knows, over a random nonce
-//!   in the [`PreimageIssuance`] it signs and returns. What the hash was
-//!   issued for is bound by that signature and checked again when the
-//!   preimage is released. Without the secret nobody, the gateway
-//!   included, can work the preimage out.
+//!   it hands out as the server data of the [`PreimageIssuance`] it
+//!   signs and returns. What the hash was issued for is bound by that
+//!   signature and checked again when the preimage is released. Without
+//!   the secret nobody, the gateway included, can work the preimage out.
 //! * The gateway, paid for the invoice, funds an HTLC to one of the
-//!   payee's destinations and presents it ([`Request::PreimageRelease`]).
-//!   The server checks it against the authorization (destination,
-//!   amount, timeout) and on the network, logs it for the payee and
-//!   releases the preimage, so the gateway can settle its incoming
-//!   payment.
-//! * The payee fetches its log ([`Request::PreimagePayments`]), with
-//!   the metadata of each invoice, and claims each HTLC before it
-//!   expires.
+//!   payee's destinations and presents it
+//!   ([`PreimageRequest::PreimageRelease`]). The server checks it
+//!   against the authorization (destination, amount, timeout) and on the
+//!   network, logs it for the payee and releases the preimage, so the
+//!   gateway can settle its incoming payment.
+//! * The payee fetches its log ([`PreimageRequest::PreimagePayments`]),
+//!   with the metadata of each invoice, and claims each HTLC before it
+//!   expires. It may revoke an authorization
+//!   ([`PreimageRequest::PreimageRevoke`]): no hash is issued under it
+//!   anymore.
 //!
-//! Only HTLCs whose preimage was released are stored.
+//! Only HTLCs whose preimage was released, and revocations, are stored.
 
 pub mod admin;
 pub mod config;
 
 use cassis_core::network::{Htlc, Network, NetworkError, NetworkId};
 use cassis_core::offline::{
-    PayeeGatewayReceiveAuthorization, PayeeGatewayReceiveAuthorizationKind, PreimageIssuance,
-    Signature, endpoint_public_key,
+    PayeeGatewayReceiveAuthorization, PayeeGatewayReceiveAuthorizationKind, PreimageGroup,
+    PreimageIssuance, Signature, endpoint_public_key,
 };
-use cassis_core::protocol::{Metadata, PreimageRelease, ReceivedPayment, Request, Response};
-use cassis_core::transport::{Handler, Transport};
+use cassis_core::protocol::Metadata;
+use cassis_core::receive::{
+    IssuedHash, PreimageRelease, PreimageRequest, PreimageResponse, PreimageServerInfo,
+    PreimageService, ReceivedPayment,
+};
+use cassis_core::transport::{Handler, PeerAddr, Services, Transport};
 use cassis_core::{Bytes32, unix_now};
 use hmac::{Hmac, Mac};
 use iroh_base::PublicKey;
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -86,6 +97,21 @@ pub mod db {
         pub metadata: Option<Vec<u8>>,
         pub released_at: u64,
     }
+
+    /// A payee's word to issue no more hashes under one of its
+    /// authorizations. Anyone may send one, but it only stops the
+    /// authorizations of the payee that sent it: its id covers both.
+    #[entity]
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Revocation {
+        /// SHA-256 of the authorization id and the payee's key.
+        #[id([u8; 32])]
+        pub key: RevocationKey,
+        pub authorization_id: [u8; 32],
+        #[index]
+        pub payee: [u8; 32],
+        pub revoked_at: u64,
+    }
 }
 
 /// The schema before Citrea, WBTC on Starknet and WBTC on Solana, whose
@@ -113,7 +139,7 @@ pub mod db_v1 {
 }
 
 use cassis_wallet::stored::{self, stored_metadata};
-use db::{Payment, PaymentHash};
+use db::{Payment, PaymentHash, Revocation, RevocationKey};
 
 pub struct ServerConfig {
     /// Secret of the server's iroh endpoint, which signs its issuances.
@@ -183,12 +209,16 @@ impl PreimageServer {
             counters: Counters::default(),
         }));
         let handling = server.clone();
-        let handler: Handler = Arc::new(move |request, peer| {
+        let handler: Handler<PreimageService> = Arc::new(move |request, peer| {
             let server = handling.clone();
             Box::pin(async move { server.handle(request, peer).await })
         });
+        let services = Services {
+            preimage_server: Some(handler),
+            ..Services::default()
+        };
         let span = server.0.span.clone();
-        tokio::spawn(async move { transport.serve(handler).await }.instrument(span));
+        tokio::spawn(async move { transport.serve(services).await }.instrument(span));
         Ok(server)
     }
 
@@ -248,53 +278,109 @@ impl PreimageServer {
             .map_err(|e| format!("read payments: {e}"))
     }
 
-    async fn handle(&self, request: Request, peer: PublicKey) -> Response {
+    async fn handle(&self, request: PreimageRequest, peer: PublicKey) -> PreimageResponse {
         match request {
-            Request::PreimageIssue {
+            PreimageRequest::Info {} => PreimageResponse::Info(self.info().await),
+            PreimageRequest::PreimageIssue {
                 authorization,
                 amount_msat,
                 metadata,
-            } => Response::PreimageIssued(self.issue(
-                peer,
-                &authorization,
-                amount_msat,
-                metadata.as_ref(),
-            )),
-            Request::PreimageRelease(release) => self.release(peer, release).await,
-            Request::PreimagePayments { since } => {
-                Response::PreimagePayments(self.payments(peer, since))
-            }
-            _ => Response::Error(
-                "this is a preimage server: it neither routes, pays nor receives".into(),
+            } => PreimageResponse::PreimageIssued(
+                self.issue(peer, &authorization, amount_msat, metadata.as_ref())
+                    .map(|issuance| IssuedHash {
+                        payment_hash: issuance.payment_hash,
+                        issuances: vec![issuance],
+                    }),
             ),
+            PreimageRequest::PreimageRelease(release) => self.release(peer, release).await,
+            PreimageRequest::PreimagePayments { since } => {
+                PreimageResponse::PreimagePayments(self.payments(peer, since))
+            }
+            PreimageRequest::PreimageRevoke { authorization } => {
+                PreimageResponse::PreimageRevoked(self.revoke(peer, authorization))
+            }
+        }
+    }
+
+    /// This server's group, of itself alone, and its networks.
+    pub async fn info(&self) -> PreimageServerInfo {
+        PreimageServerInfo {
+            group: PreimageGroup::single(PeerAddr {
+                id: self.key(),
+                relay: self.home_relay().await,
+            }),
+            networks: self.network_ids(),
         }
     }
 
     /// The preimage of `issuance`'s hash: the HMAC by the server's
-    /// secret over its nonce. What the hash was issued for is bound by
-    /// the signed issuance and checked when the preimage is released.
-    fn preimage(&self, issuance: &PreimageIssuance) -> Bytes32 {
+    /// secret over the nonce it handed out as the issuance's server
+    /// data. What the hash was issued for is bound by the signed
+    /// issuance and checked when the preimage is released.
+    fn preimage(&self, nonce: &[u8]) -> Bytes32 {
         let mut mac = Hmac::<Sha256>::new_from_slice(&self.0.preimage_secret)
             .expect("hmac accepts any key length");
         mac.update(b"cassis/preimage-server/v3\0");
-        mac.update(&issuance.nonce.0);
+        mac.update(nonce);
         Bytes32(mac.finalize().into_bytes().into())
     }
 
-    /// Check `authorization` is the payee's, names this server and asks
-    /// only for networks it verifies HTLCs on.
+    /// Check `authorization` is the payee's, names this server as a
+    /// group of its own and asks only for networks it verifies HTLCs on.
     fn check_authorization(
         &self,
         authorization: &PayeeGatewayReceiveAuthorization,
     ) -> Result<Bytes32, String> {
         authorization.verify()?;
-        if authorization.preimage_server != self.key() {
-            return Err("the authorization names another preimage server".into());
+        if authorization.preimage_servers != [self.key()] || authorization.preimage_threshold != 1 {
+            return Err(
+                "this preimage server takes authorizations naming it alone, with a threshold of 1"
+                    .into(),
+            );
         }
         for destination in &authorization.destinations {
             self.network(destination.network())?;
         }
         authorization.id()
+    }
+
+    /// Where the revocation of `authorization` by `payee` is stored.
+    fn revocation_key(authorization: &Bytes32, payee: &PublicKey) -> RevocationKey {
+        let mut hasher = Sha256::new();
+        hasher.update(authorization.0);
+        hasher.update(payee.as_bytes());
+        RevocationKey(hasher.finalize().into())
+    }
+
+    /// Whether `authorization`'s payee revoked it here.
+    fn revoked(&self, authorization: &PayeeGatewayReceiveAuthorization) -> Result<bool, String> {
+        let key = Self::revocation_key(&authorization.id()?, &authorization.payee);
+        self.0
+            .db
+            .revocations()
+            .contains(key)
+            .map_err(|e| format!("read revocations: {e}"))
+    }
+
+    /// Issue nothing more under `authorization`, if `peer` is its
+    /// payee: only a revocation by the payee counts.
+    fn revoke(&self, peer: PublicKey, authorization: Bytes32) -> Result<(), String> {
+        let revocation = Revocation {
+            key: Self::revocation_key(&authorization, &peer),
+            authorization_id: authorization.0,
+            payee: *peer.as_bytes(),
+            revoked_at: unix_now(),
+        };
+        self.0
+            .db
+            .revocations()
+            .upsert(&revocation)
+            .map_err(|e| format!("store revocation: {e}"))?;
+        info!(
+            "payee {peer} revoked authorization {}",
+            authorization.short()
+        );
+        Ok(())
     }
 
     /// A fresh payment hash for an invoice of `amount_msat` under
@@ -351,18 +437,22 @@ impl PreimageServer {
         if !authorization.is_valid_at(unix_now()) {
             return Err("the authorization is not valid now".into());
         }
+        if self.revoked(authorization)? {
+            return Err("the payee revoked the authorization".into());
+        }
         if !authorization.allows_amount(amount_msat) {
             return Err("the payee did not authorize this amount".into());
         }
+        let nonce = Bytes32::random();
         let mut issuance = PreimageIssuance {
-            payment_hash: Bytes32([0; 32]),
+            preimage_server: self.key(),
+            authorization: id,
+            payment_hash: self.preimage(&nonce.0).sha256(),
             amount_msat,
             metadata_hash: metadata.map(Metadata::hash),
-            authorization: id,
-            nonce: Bytes32::random(),
+            server_data: Some(Metadata::new(nonce.0.to_vec())?),
             signature: Signature([0; 64]),
         };
-        issuance.payment_hash = self.preimage(&issuance).sha256();
         issuance.sign(&self.0.endpoint_secret);
         Ok(issuance)
     }
@@ -375,16 +465,17 @@ impl PreimageServer {
     }
 
     /// Verify the HTLC a gateway funded to the payee and release the
-    /// preimage, logging the HTLC for the payee. [`Response::Pending`]
-    /// while the HTLC is not final yet: the gateway asks again.
-    async fn release(&self, peer: PublicKey, release: PreimageRelease) -> Response {
+    /// preimage, logging the HTLC for the payee.
+    /// [`PreimageResponse::Pending`] while the HTLC is not final yet:
+    /// the gateway asks again.
+    async fn release(&self, peer: PublicKey, release: PreimageRelease) -> PreimageResponse {
         match self.try_release(peer, release).await {
-            Ok(Some(preimage)) => Response::PreimageReleased(Ok(preimage)),
-            Ok(None) => Response::Pending,
+            Ok(Some(preimage)) => PreimageResponse::PreimageReleased(Ok(preimage)),
+            Ok(None) => PreimageResponse::Pending,
             Err(reason) => {
                 self.0.counters.refused.fetch_add(1, Ordering::Relaxed);
                 warn!("RELEASE refused: {reason}");
-                Response::PreimageReleased(Err(reason))
+                PreimageResponse::PreimageReleased(Err(reason))
             }
         }
     }
@@ -396,21 +487,25 @@ impl PreimageServer {
     ) -> Result<Option<Bytes32>, String> {
         let PreimageRelease {
             authorization,
-            preimage_metadata,
+            issuances,
             metadata,
             network,
             htlc,
         } = release;
-        let issuance = PreimageIssuance::from_metadata(&preimage_metadata)?;
-        let id = self.check_authorization(&authorization)?;
+        self.check_authorization(&authorization)?;
         if peer != authorization.gateway {
             return Err("only the authorized gateway gets preimages released".into());
         }
-        issuance.verify(&self.key(), &authorization)?;
-        if issuance.authorization != id {
-            return Err("the hash was issued under another authorization".into());
-        }
-        let preimage = self.preimage(&issuance);
+        let issuance = issuances
+            .iter()
+            .find(|issuance| issuance.preimage_server == self.key())
+            .ok_or("this server issued none of the hashes presented")?;
+        authorization.check_issuances(&issuances, &issuance.payment_hash, issuance.amount_msat)?;
+        let nonce = issuance
+            .server_data
+            .as_ref()
+            .ok_or("the issuance lost this server's data")?;
+        let preimage = self.preimage(nonce.as_bytes());
         let hash = preimage.sha256();
         if hash != issuance.payment_hash || htlc.payment_hash != hash {
             return Err("this server did not issue the HTLC's payment hash".into());

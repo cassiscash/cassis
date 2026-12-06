@@ -277,7 +277,7 @@ impl<L: Into<M>, M> From<StoredInvoiceTarget<L>> for super::StoredInvoiceTarget<
 }
 
 impl From<StoredPayeeGatewayReceiveAuthorization>
-    for super::StoredPayeeGatewayReceiveAuthorization
+    for super::v2::StoredPayeeGatewayReceiveAuthorization
 {
     fn from(authorization: StoredPayeeGatewayReceiveAuthorization) -> Self {
         Self {

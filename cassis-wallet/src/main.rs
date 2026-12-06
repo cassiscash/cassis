@@ -29,16 +29,17 @@ mod order_demo;
 mod wallets;
 
 use cassis_core::offline::{
-    DEFAULT_MIN_FINAL_TIMEOUT_SECS, PayeeGatewayReceiveAuthorization, endpoint_public_key,
+    DEFAULT_MIN_FINAL_TIMEOUT_SECS, PayeeGatewayReceiveAuthorization, PreimageGroup,
+    endpoint_public_key,
 };
-use cassis_core::protocol::{GatewayInvoiceFor, Request, Response};
+use cassis_core::receive::{GatewayInvoiceFor, GatewayRequest, GatewayResponse, GatewayService};
 use cassis_core::routing::{self, DEFAULT_NOSTR_RELAYS, TEST_NOSTR_RELAYS};
 use cassis_core::transport::{PeerAddr, Transport};
 use cassis_core::{Bytes32, Invoice, NetworkId, unix_now};
-use cassis_wallet::db::{Direction, InvoiceHash, InvoiceState};
+use cassis_wallet::db::{Direction, FullDelegationId, InvoiceHash, InvoiceState};
 use cassis_wallet::node::{
-    DEFAULT_MAX_ROUTES, OfflineEndpoints, authorize_gateway, create_gateway_invoice,
-    redeem_offline_payments,
+    ConfigLink, DEFAULT_MAX_ROUTES, FixedProviders, OfflineEndpoints, authorize_gateway,
+    create_gateway_invoice, redeem_offline_payments, revoke_delegation,
 };
 use cassis_wallet::{DEFAULT_SETTLE_INTERVAL, Home, Node, NodeConfig};
 use clap::{Parser, Subcommand};
@@ -158,10 +159,19 @@ enum Command {
         min_final_timeout: u64,
     },
     /// Let a gateway issue invoices in this node's name while it is
-    /// offline, for hashes a preimage server issues; claim with `redeem`.
+    /// offline, for hashes a preimage server group issues; claim with
+    /// `redeem`.
     Authorize {
         #[command(flatten)]
         offline: OfflineArgs,
+        /// Where to configure the gateway further: an http(s) URL with
+        /// its own token, or a cop: or hyperb: link. Kept with the
+        /// delegation.
+        #[arg(long, value_name = "URL")]
+        gateway_link: Option<String>,
+        /// Where to configure the preimage servers further, likewise.
+        #[arg(long, value_name = "URL")]
+        preimage_servers_link: Option<String>,
         /// Networks the gateway pays this node on; all of the node's by
         /// default.
         #[arg(long = "network")]
@@ -201,10 +211,11 @@ enum Command {
         expires_in: Option<u64>,
     },
     /// Fetch the HTLCs gateways funded to this node from the preimage
-    /// servers that logged them, and claim them before they expire.
+    /// server groups that logged them, and claim them before they
+    /// expire.
     Redeem {
-        /// Only this preimage server; by default every one this node
-        /// receives through.
+        /// Only the group of this preimage server; by default every one
+        /// this node receives through.
         #[arg(long = "preimage-server", visible_alias = "ps", value_name = "ID")]
         preimage_server: Option<PublicKey>,
         #[arg(
@@ -217,6 +228,14 @@ enum Command {
         /// Only payments logged since this unix time.
         #[arg(long, default_value_t = 0)]
         since: u64,
+    },
+    /// Stop a gateway from issuing invoices under a standing
+    /// authorization (see `invoices`): revoked at its preimage servers
+    /// and at the gateway. Payments made before are still redeemed.
+    Revoke {
+        /// The authorization's id, as `invoices` lists it.
+        #[arg(long, value_name = "HEX")]
+        authorization: Bytes32,
     },
     /// Pay an invoice (JSON) from one of this node's networks.
     Pay {
@@ -253,46 +272,65 @@ enum Command {
     Wallet(wallets::Command),
 }
 
-/// The gateway and preimage server to receive offline through.
+/// The gateway and preimage server group to receive offline through.
 #[derive(clap::Args)]
 struct OfflineArgs {
     /// Iroh id of a gateway to be paid in this node's place, so this
     /// node can stay offline. It pays this node on with an HTLC once
     /// paid.
-    #[arg(long, value_name = "ID", requires = "preimage_server")]
+    #[arg(long, value_name = "ID", requires = "preimage_servers")]
     gateway: Option<PublicKey>,
     #[arg(long, value_name = "URL", requires = "gateway")]
     gateway_relay: Option<String>,
-    /// Iroh id of the preimage server that picks the payment hash and
-    /// releases the preimage to the gateway once it paid this node.
+    /// Iroh id of a preimage server of the group that picks the payment
+    /// hash and releases the preimage to the gateway once it paid this
+    /// node. Repeat it for every server of a group of several.
     #[arg(
         long = "preimage-server",
         visible_alias = "ps",
         value_name = "ID",
         requires = "gateway"
     )]
-    preimage_server: Option<PublicKey>,
+    preimage_servers: Vec<PublicKey>,
+    /// The relay of each `--preimage-server`, in the same order.
     #[arg(
         long = "preimage-server-relay",
         visible_alias = "ps-relay",
         value_name = "URL",
-        requires = "preimage_server"
+        requires = "preimage_servers"
     )]
-    preimage_server_relay: Option<String>,
+    preimage_server_relays: Vec<String>,
+    /// How many servers of the group must attest each payment hash.
+    #[arg(long, value_name = "N", default_value_t = 1)]
+    preimage_threshold: u8,
 }
 
 impl OfflineArgs {
-    fn endpoints(self) -> Option<OfflineEndpoints> {
-        Some(OfflineEndpoints {
+    fn endpoints(self) -> Result<Option<OfflineEndpoints>, String> {
+        let Some(gateway) = self.gateway else {
+            return Ok(None);
+        };
+        if self.preimage_server_relays.len() > self.preimage_servers.len() {
+            return Err("more --preimage-server-relay than --preimage-server".into());
+        }
+        let mut relays = self.preimage_server_relays.into_iter();
+        Ok(Some(OfflineEndpoints {
             gateway: PeerAddr {
-                id: self.gateway?,
+                id: gateway,
                 relay: self.gateway_relay,
             },
-            preimage_server: PeerAddr {
-                id: self.preimage_server?,
-                relay: self.preimage_server_relay,
+            preimage_servers: PreimageGroup {
+                threshold: self.preimage_threshold,
+                servers: self
+                    .preimage_servers
+                    .into_iter()
+                    .map(|id| PeerAddr {
+                        id,
+                        relay: relays.next(),
+                    })
+                    .collect(),
             },
-        })
+        }))
     }
 }
 
@@ -421,7 +459,7 @@ async fn run(cli: Cli) -> Result<(), String> {
         } => {
             let networks = parse_networks(&home, &networks)?;
             let expires_at = unix_now() + expires_in;
-            if let Some(endpoints) = offline.endpoints() {
+            if let Some(endpoints) = offline.endpoints()? {
                 let opened = home.open_networks(&networks, &span).await?;
                 let transport = Transport::bind_client(home.keys.iroh).await?;
                 let invoice = create_gateway_invoice(
@@ -464,6 +502,8 @@ async fn run(cli: Cli) -> Result<(), String> {
         }
         Command::Authorize {
             offline,
+            gateway_link,
+            preimage_servers_link,
             networks,
             valid_for,
             min_amount_msat,
@@ -472,17 +512,25 @@ async fn run(cli: Cli) -> Result<(), String> {
             min_final_timeout,
         } => {
             let endpoints = offline
-                .endpoints()
+                .endpoints()?
                 .ok_or("authorize needs --gateway and --preimage-server")?;
+            let providers = FixedProviders {
+                endpoints,
+                gateway_link: gateway_link.as_deref().map(ConfigLink::parse).transpose()?,
+                preimage_servers_link: preimage_servers_link
+                    .as_deref()
+                    .map(ConfigLink::parse)
+                    .transpose()?,
+            };
             let networks = parse_networks(&home, &networks)?;
             let opened = home.open_networks(&networks, &span).await?;
             let now = unix_now();
             let transport = Transport::bind_client(home.keys.iroh).await?;
-            let authorization = authorize_gateway(
+            let authorized = authorize_gateway(
                 &home.db,
                 &home.keys,
                 &transport,
-                endpoints,
+                &providers,
                 &opened,
                 now,
                 now + valid_for,
@@ -493,11 +541,14 @@ async fn run(cli: Cli) -> Result<(), String> {
             )
             .await;
             transport.close().await;
-            let authorization = authorization?;
+            let authorized = authorized?;
             println!(
                 "{}",
-                serde_json::to_string(&authorization).map_err(|e| e.to_string())?
+                serde_json::to_string(&authorized.authorization).map_err(|e| e.to_string())?
             );
+            for (kind, link) in &authorized.links {
+                eprintln!("configure {kind:?}: {link}");
+            }
         }
         Command::RequestInvoice {
             gateway,
@@ -508,7 +559,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             expires_in,
         } => {
             let transport = Transport::bind(None).await?;
-            let request = Request::GatewayInvoiceFor(GatewayInvoiceFor {
+            let request = GatewayRequest::GatewayInvoiceFor(GatewayInvoiceFor {
                 payee,
                 amount_msat,
                 expires_at: expires_in.map(|secs| unix_now() + secs),
@@ -516,7 +567,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                 metadata: None,
             });
             let answer = transport
-                .request(
+                .call::<GatewayService>(
                     &PeerAddr {
                         id: gateway,
                         relay: gateway_relay,
@@ -526,8 +577,8 @@ async fn run(cli: Cli) -> Result<(), String> {
                 .await;
             transport.close().await;
             let invoice = match answer? {
-                Response::GatewayInvoice(Ok(invoice)) => invoice,
-                Response::GatewayInvoice(Err(reason)) | Response::Error(reason) => {
+                GatewayResponse::GatewayInvoice(Ok(invoice)) => invoice,
+                GatewayResponse::GatewayInvoice(Err(reason)) | GatewayResponse::Error(reason) => {
                     return Err(format!("gateway refused: {reason}"));
                 }
                 other => return Err(format!("unexpected answer from gateway: {other:?}")),
@@ -540,6 +591,19 @@ async fn run(cli: Cli) -> Result<(), String> {
             preimage_server_relay,
             since,
         } => redeem(&home, &span, preimage_server, preimage_server_relay, since).await?,
+        Command::Revoke { authorization } => {
+            let delegation = home
+                .db
+                .full_delegations()
+                .get(FullDelegationId(authorization.0))
+                .map_err(|e| e.to_string())?
+                .ok_or("no standing authorization with this id")?;
+            let transport = Transport::bind_client(home.keys.iroh).await?;
+            let revoked = revoke_delegation(&home.keys, &transport, &delegation).await;
+            transport.close().await;
+            revoked?;
+            println!("revoked {authorization}");
+        }
         Command::Pay {
             invoice,
             from,
@@ -670,14 +734,25 @@ async fn run(cli: Cli) -> Result<(), String> {
                 } else {
                     "expired"
                 };
+                let servers = delegation
+                    .preimage_servers
+                    .iter()
+                    .map(|server| hex_key(&server.id))
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 println!(
-                    "standing {state}: {}..{} msat until {} via gateway {}, preimage server {}",
+                    "standing {state} {}: {}..{} msat until {} via gateway {}, preimage servers \
+                     {servers} ({} needed)",
+                    Bytes32(delegation.authorization_id.0),
                     authorization.min_amount_msat,
                     authorization.max_amount_msat,
                     authorization.valid_until,
                     hex_key(&delegation.gateway),
-                    hex_key(&delegation.preimage_server)
+                    authorization.preimage_threshold
                 );
+                for link in &delegation.links {
+                    println!("        configure {:?}: {}", link.kind, link.url);
+                }
             }
         }
         Command::Payments => {
@@ -769,8 +844,8 @@ async fn wait_for_claim(home: &Home, invoice: &Invoice) -> Result<(), String> {
     }
 }
 
-/// `redeem`: claim what preimage servers logged, on the networks this
-/// node named to gateways under each.
+/// `redeem`: claim what preimage server groups logged, on the networks
+/// this node named to gateways under each.
 async fn redeem(
     home: &Home,
     span: &Span,
@@ -778,42 +853,47 @@ async fn redeem(
     preimage_server_relay: Option<String>,
     since: u64,
 ) -> Result<(), String> {
-    // Every preimage server this node receives through, with the
-    // networks it was paid on there: those of its delegated invoices
-    // still waiting, and of its full delegations.
-    let mut servers: Vec<(PeerAddr, Vec<NetworkId>)> = Vec::new();
-    let mut add = |server: PeerAddr, authorization: PayeeGatewayReceiveAuthorization| {
-        let index = match servers.iter().position(|(known, _)| known.id == server.id) {
+    // Every preimage server group this node receives through, by its
+    // servers, with the networks it was paid on there: those of its
+    // delegated invoices still waiting, and of its full delegations.
+    let mut groups: Vec<(Vec<PeerAddr>, Vec<NetworkId>)> = Vec::new();
+    let mut add = |servers: Vec<PeerAddr>, authorization: PayeeGatewayReceiveAuthorization| {
+        let index = match groups.iter().position(|(known, _)| {
+            known
+                .iter()
+                .map(|server| server.id)
+                .eq(servers.iter().map(|server| server.id))
+        }) {
             Some(index) => index,
             None => {
-                servers.push((server, Vec::new()));
-                servers.len() - 1
+                groups.push((servers, Vec::new()));
+                groups.len() - 1
             }
         };
         for destination in authorization.destinations {
-            if !servers[index].1.contains(destination.network()) {
-                servers[index].1.push(destination.network().clone());
+            if !groups[index].1.contains(destination.network()) {
+                groups[index].1.push(destination.network().clone());
             }
         }
+    };
+    let servers_of = |stored: &[cassis_wallet::stored::StoredPeerAddr]| {
+        stored
+            .iter()
+            .map(PeerAddr::try_from)
+            .collect::<Result<Vec<_>, String>>()
     };
     let invoices = home
         .db
         .invoices()
-        .range_by_to_check_on_preimage_server(..)
+        .range_by_to_check_on_preimage_servers(..)
         .map_err(|e| e.to_string())?;
     for delegation in invoices
         .into_iter()
         .filter_map(|invoice| invoice.delegation)
     {
-        let authorization: PayeeGatewayReceiveAuthorization =
-            (&delegation.authorization).try_into()?;
         add(
-            PeerAddr {
-                id: PublicKey::from_bytes(&delegation.preimage_server)
-                    .map_err(|e| format!("stored preimage server key: {e}"))?,
-                relay: delegation.preimage_server_relay.clone(),
-            },
-            authorization,
+            servers_of(&delegation.preimage_servers)?,
+            (&delegation.authorization).try_into()?,
         );
     }
     for delegation in home
@@ -822,76 +902,74 @@ async fn redeem(
         .all()
         .map_err(|e| e.to_string())?
     {
-        let authorization: PayeeGatewayReceiveAuthorization =
-            (&delegation.authorization).try_into()?;
         add(
-            PeerAddr {
-                id: PublicKey::from_bytes(&delegation.preimage_server)
-                    .map_err(|e| format!("stored preimage server key: {e}"))?,
-                relay: delegation.preimage_server_relay.clone(),
-            },
-            authorization,
+            servers_of(&delegation.preimage_servers)?,
+            (&delegation.authorization).try_into()?,
         );
     }
     if let Some(id) = preimage_server {
-        servers.retain(|(server, _)| server.id == id);
-        match servers.first_mut() {
-            Some((server, _)) => server.relay = preimage_server_relay.or(server.relay.take()),
-            None => servers.push((
-                PeerAddr {
+        groups.retain(|(servers, _)| servers.iter().any(|server| server.id == id));
+        if groups.is_empty() {
+            groups.push((
+                vec![PeerAddr {
                     id,
                     relay: preimage_server_relay,
-                },
+                }],
                 home.config.network_ids()?,
-            )),
+            ));
+        } else if let Some(relay) = preimage_server_relay {
+            for (servers, _) in &mut groups {
+                for server in servers.iter_mut().filter(|server| server.id == id) {
+                    server.relay = Some(relay.clone());
+                }
+            }
         }
     }
-    if servers.is_empty() {
+    if groups.is_empty() {
         println!("this node receives through no preimage server");
         return Ok(());
     }
     let transport = Transport::bind_client(home.keys.iroh).await?;
-    let result = redeem_from(home, &transport, servers, since, span).await;
+    let result = redeem_from(home, &transport, groups, since, span).await;
     transport.close().await;
     result
 }
 
-/// Claim what each of `servers` logged for this node since `since`.
+/// Claim what each of `groups` logged for this node since `since`.
 ///
-/// Every server is tried even when one fails, so a single unreachable
-/// server does not keep the others from being redeemed from. The
+/// Every group is tried even when one fails, so a single unreachable
+/// group does not keep the others from being redeemed from. The
 /// failures are reported together at the end, after every claim that
 /// could be made was made.
 async fn redeem_from(
     home: &Home,
     transport: &Transport,
-    servers: Vec<(PeerAddr, Vec<NetworkId>)>,
+    groups: Vec<(Vec<PeerAddr>, Vec<NetworkId>)>,
     since: u64,
     span: &Span,
 ) -> Result<(), String> {
     let mut errors = Vec::new();
-    for (preimage_server, networks) in servers {
-        let id = preimage_server.id;
+    for (servers, networks) in groups {
+        let name = servers
+            .iter()
+            .map(|server| server.id.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
         let opened = match home.open_networks(&networks, span).await {
             Ok(opened) => opened,
             Err(error) => {
-                errors.push(format!("{id}: {error}"));
+                errors.push(format!("{name}: {error}"));
                 continue;
             }
         };
         let report = match redeem_offline_payments(
-            &home.db,
-            &home.keys,
-            transport,
-            &preimage_server,
-            &opened,
-            since,
+            &home.db, &home.keys, transport, &servers, &opened, since,
         )
         .await
         {
             Ok(report) => report,
             Err(error) => {
-                errors.push(format!("{id}: {error}"));
+                errors.push(format!("{name}: {error}"));
                 continue;
             }
         };
@@ -915,7 +993,7 @@ async fn redeem_from(
         Ok(())
     } else {
         Err(format!(
-            "could not redeem from every preimage server: {}",
+            "could not redeem from every preimage server group: {}",
             errors.join("; ")
         ))
     }

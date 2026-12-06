@@ -14,11 +14,12 @@ use cassis_admin::{App, Args, ConfigFile, Refresh};
 use cassis_core::keys::{NodeKeys, generate_mnemonic};
 use cassis_core::offline::{
     DEFAULT_MIN_FINAL_TIMEOUT_SECS, GatewayMetadata, GatewayTerms,
-    PayeeGatewayReceiveAuthorization, endpoint_public_key,
+    PayeeGatewayReceiveAuthorization, PreimageGroup, endpoint_public_key,
 };
-use cassis_core::protocol::{
-    GatewayInvoiceFor, Invoice, InvoiceReceiver, Metadata, PreimageRelease, ReceivedPayment,
-    Request, Response,
+use cassis_core::protocol::{Invoice, InvoiceReceiver, Metadata};
+use cassis_core::receive::{
+    GatewayInvoiceFor, GatewayRequest, GatewayResponse, GatewayService, PreimageRelease,
+    PreimageRequest, PreimageResponse, PreimageService, ReceivedPayment,
 };
 use cassis_core::transport::{PeerAddr, Transport};
 use cassis_core::{
@@ -31,10 +32,10 @@ use cassis_gateway::{Gateway, GatewayConfig, GatewayPolicy};
 use cassis_preimage_server::admin::PreimageAdmin;
 use cassis_preimage_server::config as server_config;
 use cassis_preimage_server::{Db, PreimageServer, ServerConfig, Stats};
-use cassis_wallet::db::{Db as WalletDb, InvoiceHash, InvoiceState};
+use cassis_wallet::db::{Db as WalletDb, DelegationLinkKind, InvoiceHash, InvoiceState};
 use cassis_wallet::node::{
-    OfflineEndpoints, RedeemReport, authorize_gateway, create_gateway_invoice,
-    redeem_offline_payments,
+    ConfigLink, FixedProviders, OfflineEndpoints, RedeemReport, authorize_gateway,
+    create_gateway_invoice, redeem_offline_payments, revoke_delegation,
 };
 use cassis_wallet::{DEFAULT_SETTLE_INTERVAL, Node, NodeConfig, open_db};
 use futures::future::BoxFuture;
@@ -308,12 +309,12 @@ impl Payee {
         .await
     }
 
-    async fn redeem(&self, server: &PeerAddr) -> RedeemReport {
+    async fn redeem(&self, servers: &PreimageGroup) -> RedeemReport {
         redeem_offline_payments(
             &self.db,
             &self.keys,
             &self.transport,
-            server,
+            &servers.servers,
             std::slice::from_ref(&self.network),
             0,
         )
@@ -337,8 +338,26 @@ fn metadata(text: &str) -> Metadata {
     Metadata::new(text.as_bytes().to_vec()).unwrap()
 }
 
-async fn request(transport: &Transport, peer: &PeerAddr, request: Request) -> Response {
-    transport.request(peer, &request).await.unwrap()
+async fn ask_gateway(
+    transport: &Transport,
+    peer: &PeerAddr,
+    request: GatewayRequest,
+) -> GatewayResponse {
+    transport
+        .call::<GatewayService>(peer, &request)
+        .await
+        .unwrap()
+}
+
+async fn ask_server(
+    transport: &Transport,
+    peer: &PeerAddr,
+    request: PreimageRequest,
+) -> PreimageResponse {
+    transport
+        .call::<PreimageService>(peer, &request)
+        .await
+        .unwrap()
 }
 
 struct Setup {
@@ -382,10 +401,10 @@ async fn setup() -> Setup {
             id: gateway.peer_id().parse().unwrap(),
             relay: gateway.home_relay().await,
         },
-        preimage_server: PeerAddr {
+        preimage_servers: PreimageGroup::single(PeerAddr {
             id: server.peer_id().parse().unwrap(),
             relay: server.home_relay().await,
-        },
+        }),
     };
     let payer = Node::start(
         NodeConfig {
@@ -533,7 +552,7 @@ async fn payee_offline_behind_a_gateway() {
     setup.locks(invoice.body.payment_hash, 2);
 
     // The payee comes back and redeems, once.
-    let report = payee.redeem(&setup.endpoints.preimage_server).await;
+    let report = payee.redeem(&setup.endpoints.preimage_servers).await;
     assert_eq!(
         report.claimed,
         vec![(
@@ -558,7 +577,7 @@ async fn payee_offline_behind_a_gateway() {
         .unwrap()
         .unwrap();
     assert_eq!(record.state, InvoiceState::Settled);
-    let again = payee.redeem(&setup.endpoints.preimage_server).await;
+    let again = payee.redeem(&setup.endpoints.preimage_servers).await;
     assert!(again.claimed.is_empty() && again.failed.is_empty());
 
     // The gateway refuses to lock its funds longer than it wants to.
@@ -571,9 +590,9 @@ async fn payee_offline_behind_a_gateway() {
     // Nobody but the gateway gets preimages released, and nobody but
     // the payee sees its log.
     let intruder = Transport::bind_client([7; 32]).await.unwrap();
-    let release = Request::PreimageRelease(PreimageRelease {
+    let release = PreimageRequest::PreimageRelease(PreimageRelease {
         authorization: terms.authorization,
-        preimage_metadata: carried.preimage_metadata,
+        issuances: carried.issuances,
         metadata: terms.payee_metadata,
         network: network.clone(),
         htlc: Htlc {
@@ -586,24 +605,25 @@ async fn payee_offline_behind_a_gateway() {
             },
         },
     });
+    let server = &setup.endpoints.preimage_servers.servers[0];
     assert!(matches!(
-        request(&intruder, &setup.endpoints.preimage_server, release).await,
-        Response::PreimageReleased(Err(reason)) if reason.contains("only the authorized gateway")
+        ask_server(&intruder, server, release).await,
+        PreimageResponse::PreimageReleased(Err(reason)) if reason.contains("only the authorized gateway")
     ));
-    let Response::PreimagePayments(Ok(payments)) = request(
+    let PreimageResponse::PreimagePayments(Ok(payments)) = ask_server(
         &intruder,
-        &setup.endpoints.preimage_server,
-        Request::PreimagePayments { since: 0 },
+        server,
+        PreimageRequest::PreimagePayments { since: 0 },
     )
     .await
     else {
         panic!("expected a payment log");
     };
     assert!(payments.is_empty());
-    let Response::PreimagePayments(Ok(payments)) = request(
+    let PreimageResponse::PreimagePayments(Ok(payments)) = ask_server(
         &payee.transport,
-        &setup.endpoints.preimage_server,
-        Request::PreimagePayments { since: 0 },
+        server,
+        PreimageRequest::PreimagePayments { since: 0 },
     )
     .await
     else {
@@ -626,11 +646,16 @@ async fn gateway_issues_invoices_for_an_offline_payee() {
     let network = NetworkId(NETWORK.into());
     let payee = Payee::new(3, &setup.ledger).await;
     let now = unix_now();
-    authorize_gateway(
+    let providers = FixedProviders {
+        endpoints: setup.endpoints.clone(),
+        gateway_link: Some(ConfigLink::parse("https://gateway.example/setup?token=t").unwrap()),
+        preimage_servers_link: Some(ConfigLink::parse("cop://servers#payee=p").unwrap()),
+    };
+    let authorized = authorize_gateway(
         &payee.db,
         &payee.keys,
         &payee.transport,
-        setup.endpoints.clone(),
+        &providers,
         std::slice::from_ref(&payee.network),
         now,
         now + 24 * 3600,
@@ -641,12 +666,30 @@ async fn gateway_issues_invoices_for_an_offline_payee() {
     )
     .await
     .unwrap();
+    // The providers' links are kept with the delegation; this gateway
+    // hands out no management link.
+    let delegation = payee.db.full_delegations().all().unwrap().remove(0);
+    assert_eq!(
+        delegation
+            .links
+            .iter()
+            .map(|link| (link.kind, link.url.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                DelegationLinkKind::Gateway,
+                "https://gateway.example/setup?token=t"
+            ),
+            (DelegationLinkKind::PreimageServers, "cop://servers#payee=p"),
+        ]
+    );
+    assert_eq!(authorized.links.len(), 2);
 
     // Anyone asks the gateway for an invoice paying the payee, which
     // stays offline.
     let asker = Transport::bind(None).await.unwrap();
     let ask = |amount_msat| {
-        Request::GatewayInvoiceFor(GatewayInvoiceFor {
+        GatewayRequest::GatewayInvoiceFor(GatewayInvoiceFor {
             payee: payee.key(),
             amount_msat,
             expires_at: None,
@@ -654,8 +697,8 @@ async fn gateway_issues_invoices_for_an_offline_payee() {
             metadata: Some(metadata("tip jar")),
         })
     };
-    let invoice = match request(&asker, &setup.endpoints.gateway, ask(20_000)).await {
-        Response::GatewayInvoice(Ok(invoice)) => invoice,
+    let invoice = match ask_gateway(&asker, &setup.endpoints.gateway, ask(20_000)).await {
+        GatewayResponse::GatewayInvoice(Ok(invoice)) => invoice,
         other => panic!("expected an invoice, got {other:?}"),
     };
     invoice.verify().unwrap();
@@ -666,27 +709,42 @@ async fn gateway_issues_invoices_for_an_offline_payee() {
     // Outside the authorized amounts, or for a payee that authorized
     // nothing, there is none.
     assert!(matches!(
-        request(&asker, &setup.endpoints.gateway, ask(200_000)).await,
-        Response::GatewayInvoice(Err(_))
+        ask_gateway(&asker, &setup.endpoints.gateway, ask(200_000)).await,
+        GatewayResponse::GatewayInvoice(Err(_))
     ));
     let mut stranger = ask(20_000);
-    if let Request::GatewayInvoiceFor(ref mut ask) = stranger {
+    if let GatewayRequest::GatewayInvoiceFor(ref mut ask) = stranger {
         ask.payee = endpoint_public_key(&[5; 32]);
     }
     assert!(matches!(
-        request(&asker, &setup.endpoints.gateway, stranger).await,
-        Response::GatewayInvoice(Err(_))
+        ask_gateway(&asker, &setup.endpoints.gateway, stranger).await,
+        GatewayResponse::GatewayInvoice(Err(_))
     ));
     // The payee pinned what its invoices say: another description is
     // refused.
     let mut misdescribed = ask(20_000);
-    if let Request::GatewayInvoiceFor(ref mut ask) = misdescribed {
+    if let GatewayRequest::GatewayInvoiceFor(ref mut ask) = misdescribed {
         ask.description = Some("tea".into());
     }
     assert!(matches!(
-        request(&asker, &setup.endpoints.gateway, misdescribed).await,
-        Response::GatewayInvoice(Err(_))
+        ask_gateway(&asker, &setup.endpoints.gateway, misdescribed).await,
+        GatewayResponse::GatewayInvoice(Err(_))
     ));
+    // Anyone sees the payee's public terms.
+    match ask_gateway(
+        &asker,
+        &setup.endpoints.gateway,
+        GatewayRequest::GatewayPayee { payee: payee.key() },
+    )
+    .await
+    {
+        GatewayResponse::GatewayPayee(Ok(known)) => {
+            assert!(known.accepting);
+            assert_eq!(known.authorizations.len(), 1);
+            assert_eq!(known.authorizations[0].max_amount_msat, 100_000);
+        }
+        other => panic!("expected the payee, got {other:?}"),
+    }
 
     let preimage = setup
         .payer
@@ -700,7 +758,7 @@ async fn gateway_issues_invoices_for_an_offline_payee() {
     assert_eq!(to_payee.state, LockState::Locked);
     assert!(to_payee.expiry >= unix_now() + DEFAULT_MIN_FINAL_TIMEOUT_SECS);
 
-    let report = payee.redeem(&setup.endpoints.preimage_server).await;
+    let report = payee.redeem(&setup.endpoints.preimage_servers).await;
     assert_eq!(
         report.claimed,
         vec![(invoice.body.payment_hash, network, to_payee.amount_msat)]
@@ -736,17 +794,51 @@ async fn gateway_issues_invoices_for_an_offline_payee() {
         }
     );
 
-    // A forgotten authorization gives no more invoices.
+    // The gateway reports the HTLC it funded to the payee, to the payee
+    // alone.
+    let htlcs = GatewayRequest::GatewayHtlcs { since: 0 };
+    match ask_gateway(&payee.transport, &setup.endpoints.gateway, htlcs.clone()).await {
+        GatewayResponse::GatewayHtlcs(Ok(htlcs)) => {
+            assert_eq!(htlcs.len(), 1);
+            assert_eq!(htlcs[0].payment_hash, invoice.body.payment_hash);
+        }
+        other => panic!("expected the HTLCs, got {other:?}"),
+    }
+    assert!(matches!(
+        ask_gateway(&asker, &setup.endpoints.gateway, htlcs).await,
+        GatewayResponse::GatewayHtlcs(Ok(htlcs)) if htlcs.is_empty()
+    ));
+
+    // A revoked authorization gives no more invoices: the preimage
+    // server issues no more hashes under it, whatever the gateway does,
+    // and the gateway forgets it.
     let delegations = setup.gateway.delegations().unwrap();
     assert_eq!(delegations.len(), 1);
     let id = PayeeGatewayReceiveAuthorization::try_from(&delegations[0].authorization)
         .unwrap()
         .id()
         .unwrap();
-    setup.gateway.forget_delegation(&id).unwrap();
+    revoke_delegation(&payee.keys, &payee.transport, &delegation)
+        .await
+        .unwrap();
+    assert_eq!(Bytes32(delegation.authorization_id.0), id);
+    assert!(setup.gateway.delegations().unwrap().is_empty());
     assert!(matches!(
-        request(&asker, &setup.endpoints.gateway, ask(20_000)).await,
-        Response::GatewayInvoice(Err(_))
+        ask_gateway(&asker, &setup.endpoints.gateway, ask(20_000)).await,
+        GatewayResponse::GatewayInvoice(Err(_))
+    ));
+    // Registered at the gateway again, it still gets no hash.
+    let register = GatewayRequest::GatewayAuthorize {
+        authorization: authorized.authorization.clone(),
+        preimage_server_addrs: setup.endpoints.preimage_servers.servers.clone(),
+    };
+    assert!(matches!(
+        ask_gateway(&payee.transport, &setup.endpoints.gateway, register).await,
+        GatewayResponse::GatewayAuthorized(Ok(_))
+    ));
+    assert!(matches!(
+        ask_gateway(&asker, &setup.endpoints.gateway, ask(20_000)).await,
+        GatewayResponse::GatewayInvoice(Err(reason)) if reason.contains("revoked")
     ));
 
     asker.close().await;
@@ -807,7 +899,7 @@ async fn networks_and_terms_change_while_running() {
     assert!(!networks.sync(&none, None, &|| {}).await);
     assert_eq!(setup.gateway.network_ids(), [network.clone()]);
     assert_eq!(networks.slots()[NETWORK].status, Status::Waiting(1));
-    let report = payee.redeem(&setup.endpoints.preimage_server).await;
+    let report = payee.redeem(&setup.endpoints.preimage_servers).await;
     assert_eq!(report.claimed.len(), 1);
     setup.gateway.settle_once().await;
     assert_eq!(setup.gateway.in_flight(&network), 0);

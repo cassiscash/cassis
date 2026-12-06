@@ -7,7 +7,10 @@
 //!   planning.
 //! * [`keys`] — key derivation from the node's mnemonic.
 //! * [`offline`] — receiving while offline: the payee's authorization
-//!   of a gateway and a preimage server, and their signed statements.
+//!   of a gateway and a preimage server group, and their signed
+//!   statements.
+//! * [`receive`] — the requests between payees, gateways and preimage
+//!   servers, on ALPNs of their own.
 //! * [`signing`] — the canonical bytes every signature covers.
 //! * [`transport`] — peer addresses, and (feature `node`, on by
 //!   default) the iroh transport nodes talk over. Without the feature
@@ -20,6 +23,7 @@ pub mod network;
 pub mod offline;
 mod primitives;
 pub mod protocol;
+pub mod receive;
 pub mod routing;
 pub mod signing;
 pub mod transport;

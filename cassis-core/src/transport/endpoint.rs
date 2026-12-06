@@ -1,7 +1,8 @@
 //! The iroh endpoint nodes talk over.
 
-use super::PeerAddr;
-use crate::protocol::{ALPN, Request, Response};
+use super::{PeerAddr, Service};
+use crate::protocol::Hop;
+use crate::receive::{GatewayService, PreimageService};
 use futures::future::BoxFuture;
 use iroh::endpoint::{Connection, presets};
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayUrl, SecretKey};
@@ -28,9 +29,45 @@ impl PeerAddr {
     }
 }
 
-/// Answers one request; the second argument is the authenticated iroh
-/// id of the peer that sent it.
-pub type Handler = Arc<dyn Fn(Request, PublicKey) -> BoxFuture<'static, Response> + Send + Sync>;
+/// Answers one request of service `S`; the second argument is the
+/// authenticated iroh id of the peer that sent it.
+pub type Handler<S = Hop> = Arc<
+    dyn Fn(<S as Service>::Request, PublicKey) -> BoxFuture<'static, <S as Service>::Response>
+        + Send
+        + Sync,
+>;
+
+/// What an endpoint serves: a handler per ALPN it answers on.
+#[derive(Clone, Default)]
+pub struct Services {
+    pub hop: Option<Handler<Hop>>,
+    pub gateway: Option<Handler<GatewayService>>,
+    pub preimage_server: Option<Handler<PreimageService>>,
+}
+
+impl Services {
+    /// Only the payments of [`Hop`].
+    pub fn hop(handler: Handler<Hop>) -> Self {
+        Self {
+            hop: Some(handler),
+            ..Self::default()
+        }
+    }
+
+    fn alpns(&self) -> Vec<Vec<u8>> {
+        let mut alpns = Vec::new();
+        if self.hop.is_some() {
+            alpns.push(Hop::ALPN.to_vec());
+        }
+        if self.gateway.is_some() {
+            alpns.push(GatewayService::ALPN.to_vec());
+        }
+        if self.preimage_server.is_some() {
+            alpns.push(PreimageService::ALPN.to_vec());
+        }
+        alpns
+    }
+}
 
 #[derive(Clone)]
 pub struct Transport {
@@ -39,14 +76,12 @@ pub struct Transport {
 
 impl Transport {
     /// Bind an endpoint. With a `secret` it has the node's stable
-    /// identity and accepts requests; without, it is an ephemeral
-    /// client-only endpoint.
+    /// identity and can [`Transport::serve`]; without, it is an
+    /// ephemeral client-only endpoint.
     pub async fn bind(secret: Option<[u8; 32]>) -> Result<Self, String> {
         let mut builder = Endpoint::builder(presets::N0);
         if let Some(secret) = secret {
-            builder = builder
-                .secret_key(SecretKey::from(secret))
-                .alpns(vec![ALPN.to_vec()]);
+            builder = builder.secret_key(SecretKey::from(secret));
         }
         let endpoint = builder
             .bind()
@@ -91,10 +126,24 @@ impl Transport {
             .map(|url| url.to_string())
     }
 
-    pub async fn request(&self, peer: &PeerAddr, request: &Request) -> Result<Response, String> {
+    /// Send a payment request ([`Hop`]) to `peer`.
+    pub async fn request(
+        &self,
+        peer: &PeerAddr,
+        request: &crate::protocol::Request,
+    ) -> Result<crate::protocol::Response, String> {
+        self.call::<Hop>(peer, request).await
+    }
+
+    /// Send `request` to `peer` on `S`'s ALPN.
+    pub async fn call<S: Service>(
+        &self,
+        peer: &PeerAddr,
+        request: &S::Request,
+    ) -> Result<S::Response, String> {
         let connection = tokio::time::timeout(
             CONNECT_TIMEOUT,
-            self.endpoint.connect(peer.endpoint_addr()?, ALPN),
+            self.endpoint.connect(peer.endpoint_addr()?, S::ALPN),
         )
         .await
         .map_err(|_| format!("connect to {} timed out", peer.id))?
@@ -122,15 +171,16 @@ impl Transport {
         self.endpoint.close().await;
     }
 
-    /// Accept requests until the endpoint closes, answering each with
-    /// `handler`.
-    pub async fn serve(&self, handler: Handler) {
+    /// Accept requests on the ALPNs of `services` until the endpoint
+    /// closes, answering each with the handler of its connection's ALPN.
+    pub async fn serve(&self, services: Services) {
+        self.endpoint.set_alpns(services.alpns());
         while let Some(incoming) = self.endpoint.accept().await {
-            let handler = handler.clone();
+            let services = services.clone();
             tokio::spawn(async move {
                 match incoming.await {
                     Ok(connection) => {
-                        if let Err(error) = answer(connection, handler).await {
+                        if let Err(error) = dispatch(connection, services).await {
                             debug!("request failed: {error}");
                         }
                     }
@@ -141,7 +191,24 @@ impl Transport {
     }
 }
 
-async fn answer(connection: Connection, handler: Handler) -> Result<(), String> {
+/// Answer a request on `connection` with the handler of its ALPN.
+async fn dispatch(connection: Connection, services: Services) -> Result<(), String> {
+    let alpn = connection.alpn().to_vec();
+    if alpn == Hop::ALPN {
+        answer::<Hop>(connection, services.hop).await
+    } else if alpn == GatewayService::ALPN {
+        answer::<GatewayService>(connection, services.gateway).await
+    } else if alpn == PreimageService::ALPN {
+        answer::<PreimageService>(connection, services.preimage_server).await
+    } else {
+        Err(format!("unknown ALPN {}", String::from_utf8_lossy(&alpn)))
+    }
+}
+
+async fn answer<S: Service>(
+    connection: Connection,
+    handler: Option<Handler<S>>,
+) -> Result<(), String> {
     let peer = connection.remote_id();
     let (mut send, mut receive) = tokio::time::timeout(CONNECT_TIMEOUT, connection.accept_bi())
         .await
@@ -151,9 +218,10 @@ async fn answer(connection: Connection, handler: Handler) -> Result<(), String> 
         .await
         .map_err(|_| "request not received in time".to_string())?
         .map_err(|e| format!("read request: {e}"))?;
-    let response = match serde_json::from_slice(&bytes) {
-        Ok(request) => handler(request, peer).await,
-        Err(error) => Response::Error(format!("malformed request: {error}")),
+    let response = match (serde_json::from_slice(&bytes), handler) {
+        (Ok(request), Some(handler)) => handler(request, peer).await,
+        (Ok(_), None) => S::error("this endpoint does not serve this ALPN".into()),
+        (Err(error), _) => S::error(format!("malformed request: {error}")),
     };
     let bytes = serde_json::to_vec(&response).map_err(|e| format!("encode response: {e}"))?;
     send.write_all(&bytes)

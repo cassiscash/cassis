@@ -1,16 +1,19 @@
 //! A gateway: an always-online iroh node that is paid in place of
 //! offline payees and pays each of them on through an HTLC only they
-//! can claim (see [`cassis_core::offline`]).
+//! can claim (see [`cassis_core::offline`]). It answers payers on the
+//! payment ALPN, as a payee would, and payees on its own
+//! ([`GatewayService`]).
 //!
 //! * A payee has the gateway issue one invoice
-//!   ([`Request::GatewayInvoice`]) for a hash its preimage server issued
-//!   it, under a single [`PayeeGatewayReceiveAuthorization`]; the payee then signs
-//!   the invoice too.
+//!   ([`GatewayRequest::GatewayInvoice`]) for a hash its preimage servers
+//!   issued it, under a single [`PayeeGatewayReceiveAuthorization`]; the
+//!   payee then signs the invoice too.
 //! * Or a payee hands the gateway a standing authorization
-//!   ([`Request::GatewayAuthorize`]), and anyone can then have the
+//!   ([`GatewayRequest::GatewayAuthorize`]), and anyone can then have the
 //!   gateway issue invoices in the payee's name
-//!   ([`Request::GatewayInvoiceFor`]), for hashes the gateway asks the
-//!   preimage server for.
+//!   ([`GatewayRequest::GatewayInvoiceFor`]), for hashes the gateway asks
+//!   any server of the payee's preimage server group for, attested by
+//!   enough of the group.
 //!
 //! Either way the gateway refuses terms it does not want to meet (a
 //! final timeout it finds too long, say), and keeps no invoice: it seals
@@ -19,10 +22,10 @@
 //! On COMMIT the gateway checks its signature there, verifies the
 //! incoming HTLC, funds an HTLC to the payee on one of its
 //! destinations, at least as long as the payee asked for, and presents
-//! it to the preimage server ([`Request::PreimageRelease`]) with the
-//! issuance and the payee's metadata the invoice carried, and the server
-//! releases the preimage. The gateway claims the incoming HTLC with it
-//! and answers the COMMIT.
+//! it to any server of the group ([`PreimageRequest::PreimageRelease`]),
+//! another when one fails, with the issuances and the payee's metadata
+//! the invoice carried, and the group releases the preimage. The
+//! gateway claims the incoming HTLC with it and answers the COMMIT.
 //!
 //! Every HTLC to a payee is journaled in the [`Db`] as a [`PayeeHtlc`].
 //! A settlement loop resumes interrupted ones and refunds those whose
@@ -38,13 +41,19 @@ use crate::db::{
 use cassis_core::network::{Htlc, InvoiceTarget, Network, NetworkId, OutgoingState};
 use cassis_core::offline::{
     GatewayDestination, GatewayMetadata, GatewayTerms, PayeeGatewayReceiveAuthorization,
-    PayeeGatewayReceiveAuthorizationKind, endpoint_public_key,
+    PayeeGatewayReceiveAuthorizationKind, PreimageIssuance, endpoint_public_key,
+    preimage_server_addrs,
 };
 use cassis_core::protocol::{
-    Commit, GatewayInvoiceFor, GatewayInvoiceRequest, Invoice, InvoiceBody, InvoiceNetwork,
-    Metadata, PreimageRelease, PreparePayee, Request, Response,
+    Commit, Invoice, InvoiceBody, InvoiceNetwork, Metadata, PreparePayee, Request, Response,
 };
-use cassis_core::transport::{Handler, PeerAddr, Transport};
+use cassis_core::receive::{
+    AcceptedPreimageServers, AuthorizationSummary, GatewayHtlc, GatewayHtlcState, GatewayInfo,
+    GatewayInfoTerms, GatewayInvoiceFor, GatewayInvoiceRequest, GatewayPayee, GatewayRegistration,
+    GatewayRequest, GatewayResponse, GatewayService, IssuedHash, ManagementAction, PreimageRelease,
+    PreimageRequest, PreimageResponse, PreimageService,
+};
+use cassis_core::transport::{Handler, PeerAddr, Services, Transport};
 use cassis_core::{Bytes32, unix_now};
 use cassis_wallet::node::verify_incoming;
 use iroh_base::PublicKey;
@@ -132,7 +141,7 @@ struct Inner {
 
 /// A COMMIT checked against the invoice its metadata carries.
 struct Forward {
-    preimage_metadata: Metadata,
+    issuances: Vec<PreimageIssuance>,
     terms: GatewayTerms,
     incoming_network: NetworkId,
     incoming: Htlc,
@@ -164,11 +173,21 @@ impl Gateway {
         }));
         gateway.resume()?;
         let handling = gateway.clone();
-        let handler: Handler = Arc::new(move |request, peer| {
+        let hop: Handler = Arc::new(move |request, peer| {
             let gateway = handling.clone();
             Box::pin(async move { gateway.handle(request, peer).await })
         });
-        gateway.spawn(async move { transport.serve(handler).await });
+        let handling = gateway.clone();
+        let payees: Handler<GatewayService> = Arc::new(move |request, peer| {
+            let gateway = handling.clone();
+            Box::pin(async move { gateway.handle_payee(request, peer).await })
+        });
+        let services = Services {
+            hop: Some(hop),
+            gateway: Some(payees),
+            ..Services::default()
+        };
+        gateway.spawn(async move { transport.serve(services).await });
         gateway.spawn(gateway.clone().settle_loop());
         Ok(gateway)
     }
@@ -273,21 +292,149 @@ impl Gateway {
             .count()
     }
 
-    async fn handle(&self, request: Request, peer: PublicKey) -> Response {
+    /// Answer a request of payees and of those asking for their
+    /// invoices.
+    async fn handle_payee(&self, request: GatewayRequest, peer: PublicKey) -> GatewayResponse {
         match request {
-            Request::GatewayInvoice(request) => {
-                Response::GatewayInvoice(log_refusal("invoice", self.invoice(request, peer).await))
-            }
-            Request::GatewayAuthorize {
+            GatewayRequest::Info {} => GatewayResponse::Info(self.info()),
+            GatewayRequest::GatewayAuthorize {
                 authorization,
-                preimage_server_relay,
-            } => Response::GatewayAuthorized(log_refusal(
+                preimage_server_addrs,
+            } => GatewayResponse::GatewayAuthorized(log_refusal(
                 "authorization",
-                self.authorize(authorization, preimage_server_relay),
+                self.authorize(authorization, preimage_server_addrs, peer)
+                    .await,
             )),
-            Request::GatewayInvoiceFor(request) => {
-                Response::GatewayInvoice(log_refusal("invoice", self.invoice_for(request).await))
+            GatewayRequest::GatewayPayee { payee } => {
+                GatewayResponse::GatewayPayee(self.payee(&payee))
             }
+            GatewayRequest::GatewayInvoiceFor(request) => GatewayResponse::GatewayInvoice(
+                log_refusal("invoice", self.invoice_for(request).await),
+            ),
+            GatewayRequest::GatewayInvoice(request) => GatewayResponse::GatewayInvoice(
+                log_refusal("invoice", self.invoice(request, peer).await),
+            ),
+            GatewayRequest::GatewayRevoke { authorization } => {
+                GatewayResponse::GatewayRevoked(self.revoke(&authorization, &peer))
+            }
+            GatewayRequest::GatewayHtlcs { since } => {
+                GatewayResponse::GatewayHtlcs(self.htlcs_of(&peer, since))
+            }
+            GatewayRequest::GatewayManagement { action } => {
+                GatewayResponse::GatewayManagement(match action {
+                    // This gateway has no settings for payees.
+                    ManagementAction::Rotate => {
+                        Err("this gateway hands out no management links".into())
+                    }
+                    ManagementAction::Revoke => Ok(None),
+                })
+            }
+        }
+    }
+
+    /// What this gateway answers `Info` with.
+    pub fn info(&self) -> GatewayInfo {
+        let policy = self.policy();
+        GatewayInfo {
+            networks: self.network_ids(),
+            terms: GatewayInfoTerms {
+                max_final_timeout_secs: policy.max_final_timeout_secs,
+                max_authorization_secs: policy.max_authorization_secs,
+                default_invoice_expiry_secs: policy.default_invoice_expiry_secs,
+            },
+            preimage_servers: AcceptedPreimageServers {
+                accept_any: true,
+                accepted: Vec::new(),
+            },
+            fees: None,
+            management: false,
+        }
+    }
+
+    /// The standing authorizations `payee` gave this gateway, by their
+    /// public terms.
+    fn payee(&self, payee: &PublicKey) -> Result<GatewayPayee, String> {
+        let now = unix_now();
+        let mut authorizations = Vec::new();
+        let mut accepting = false;
+        for delegation in self
+            .db()
+            .handled_delegations()
+            .by_payee(*payee.as_bytes())
+            .map_err(db_error)?
+        {
+            let authorization =
+                PayeeGatewayReceiveAuthorization::try_from(&delegation.authorization)?;
+            accepting |= authorization.is_valid_at(now) && authorization.verify().is_ok();
+            authorizations.push(AuthorizationSummary::of(&authorization)?);
+        }
+        if authorizations.is_empty() {
+            return Err("this gateway does not know this payee".into());
+        }
+        Ok(GatewayPayee {
+            authorizations,
+            accepting,
+        })
+    }
+
+    /// Forget the standing authorization `id`, if `peer` gave it.
+    fn revoke(&self, id: &Bytes32, peer: &PublicKey) -> Result<(), String> {
+        let Some(delegation) = self
+            .db()
+            .handled_delegations()
+            .get(HandledDelegationId(id.0))
+            .map_err(db_error)?
+        else {
+            return Ok(());
+        };
+        if delegation.payee != *peer.as_bytes() {
+            return Err("only the payee revokes its authorizations".into());
+        }
+        self.forget_delegation(id)?;
+        info!("payee {peer} revoked authorization {}", id.short());
+        Ok(())
+    }
+
+    /// The HTLCs this gateway funded to `payee` since `since`.
+    fn htlcs_of(&self, payee: &PublicKey, since: u64) -> Result<Vec<GatewayHtlc>, String> {
+        let mut htlcs = Vec::new();
+        for record in self
+            .db()
+            .payee_htlcs()
+            .by_payee(*payee.as_bytes())
+            .map_err(db_error)?
+        {
+            if record.created_at < since {
+                continue;
+            }
+            let funded = record.htlc.as_ref().map(Htlc::try_from).transpose()?;
+            let state = match (&record.failed, record.outcome, record.preimage) {
+                (_, Some(PayeeOutcome::Claimed), _) => GatewayHtlcState::Claimed,
+                (_, Some(PayeeOutcome::Refunded), _) => GatewayHtlcState::Refunded,
+                (Some(_), None, None) => GatewayHtlcState::Failed,
+                (_, None, Some(_)) => GatewayHtlcState::Released,
+                (None, None, None) => GatewayHtlcState::Funded,
+            };
+            htlcs.push(GatewayHtlc {
+                payment_hash: Bytes32(record.payment_hash.0),
+                network: record.network.clone(),
+                amount_msat: funded
+                    .as_ref()
+                    .map(|htlc| htlc.amount_msat)
+                    .unwrap_or_default(),
+                expiry: funded.as_ref().map(|htlc| htlc.expiry),
+                descriptor: funded.map(|htlc| htlc.descriptor),
+                state,
+                reason: record.failed.clone(),
+                at: record.created_at,
+            });
+        }
+        htlcs.sort_by_key(|htlc| htlc.at);
+        Ok(htlcs)
+    }
+
+    async fn handle(&self, request: Request, _peer: PublicKey) -> Response {
+        match request {
             Request::PreparePayee(prepare) => {
                 Response::PayeePrepared(log_refusal("PREPARE", self.prepare(&prepare).await))
             }
@@ -364,8 +511,57 @@ impl Gateway {
         Ok(())
     }
 
+    /// Send `request` to the preimage servers of a group in turn, from
+    /// the `first`th, until one answers it: any of them answers for the
+    /// group. `answered` reads an answer, an error meaning another server
+    /// should be asked.
+    async fn ask_group<T>(
+        &self,
+        servers: &[PeerAddr],
+        first: usize,
+        request: &PreimageRequest,
+        answered: impl Fn(PreimageResponse) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut reasons = Vec::new();
+        for server in servers.iter().cycle().skip(first).take(servers.len()) {
+            let answer = self
+                .0
+                .transport
+                .call::<PreimageService>(server, request)
+                .await
+                .and_then(&answered);
+            match answer {
+                Ok(answer) => return Ok(answer),
+                Err(reason) => reasons.push(format!("{}: {reason}", server.id)),
+            }
+        }
+        Err(format!(
+            "no preimage server answered: {}",
+            reasons.join("; ")
+        ))
+    }
+
+    /// Check `issuances` vouch for `payment_hash`, `amount_msat` and
+    /// `metadata` under `authorization`, each on its own.
+    fn check_issuances(
+        authorization: &PayeeGatewayReceiveAuthorization,
+        issuances: &[PreimageIssuance],
+        payment_hash: &Bytes32,
+        amount_msat: u64,
+        metadata: Option<&Metadata>,
+    ) -> Result<(), String> {
+        authorization.check_issuances(issuances, payment_hash, amount_msat)?;
+        if !issuances
+            .iter()
+            .all(|issuance| issuance.matches_metadata(metadata))
+        {
+            return Err("the hash was issued for other metadata".into());
+        }
+        Ok(())
+    }
+
     /// A payee's own invoice: check its single authorization and the
-    /// preimage server's issuance, and issue the invoice for the payee
+    /// preimage servers' issuances, and issue the invoice for the payee
     /// to sign too.
     async fn invoice(
         &self,
@@ -374,8 +570,8 @@ impl Gateway {
     ) -> Result<Invoice, String> {
         let GatewayInvoiceRequest {
             authorization,
-            preimage_server_relay,
-            issuance,
+            preimage_server_addrs,
+            issuances,
             expires_at,
             description,
             metadata,
@@ -387,46 +583,69 @@ impl Gateway {
         if peer != authorization.payee {
             return Err("only the payee asks for its own invoices".into());
         }
-        issuance.verify(&authorization.preimage_server, &authorization)?;
-        if issuance.amount_msat != authorization.min_amount_msat {
-            return Err("the hash was issued for another amount".into());
-        }
-        if !issuance.matches_metadata(metadata.as_ref()) {
-            return Err("the hash was issued for other metadata".into());
-        }
+        let payment_hash = issuances
+            .first()
+            .ok_or("no preimage server issued the hash")?
+            .payment_hash;
+        Self::check_issuances(
+            &authorization,
+            &issuances,
+            &payment_hash,
+            authorization.min_amount_msat,
+            metadata.as_ref(),
+        )?;
         if expires_at > authorization.valid_until {
             return Err("the invoice would outlive its authorization".into());
         }
         let payee = authorization.payee;
         let terms = GatewayTerms {
-            payment_hash: issuance.payment_hash,
-            amount_msat: issuance.amount_msat,
+            payment_hash,
+            amount_msat: authorization.min_amount_msat,
             authorization,
-            preimage_server_relay,
+            preimage_server_addrs,
             expires_at,
             payee_metadata: metadata,
         };
-        let carried = GatewayMetadata::sign(
-            &self.0.endpoint_secret,
-            issuance.to_metadata()?,
-            terms.clone(),
-        )?;
+        let carried = GatewayMetadata::sign(&self.0.endpoint_secret, issuances, terms.clone())?;
         let body = self.build(&carried, &terms, description).await?;
         let invoice = Invoice::gateway_invoice(body, payee, &self.0.endpoint_secret);
         Ok(self.issued(invoice))
     }
 
-    /// Keep a standing authorization, so invoices can be issued under it,
-    /// and the relay to reach its preimage server through.
-    fn authorize(
+    /// Keep a standing authorization `peer` gave, so invoices can be
+    /// issued under it, and where to reach its preimage servers, once
+    /// one of them confirms they form the group it names.
+    async fn authorize(
         &self,
         authorization: PayeeGatewayReceiveAuthorization,
-        preimage_server_relay: Option<String>,
-    ) -> Result<(), String> {
+        addrs: Vec<PeerAddr>,
+        peer: PublicKey,
+    ) -> Result<GatewayRegistration, String> {
         self.check_authorization(
             &authorization,
             PayeeGatewayReceiveAuthorizationKind::Standing,
         )?;
+        if peer != authorization.payee {
+            return Err("only the payee registers its authorizations".into());
+        }
+        let servers = preimage_server_addrs(&authorization, &addrs);
+        let info = self
+            .ask_group(
+                &servers,
+                0,
+                &PreimageRequest::Info {},
+                |answer| match answer {
+                    PreimageResponse::Info(info) => Ok(info),
+                    PreimageResponse::Error(reason) => Err(reason),
+                    other => Err(format!("unexpected answer: {other:?}")),
+                },
+            )
+            .await?;
+        if !info.group.is_named_by(&authorization) {
+            return Err(
+                "the preimage servers form another group than the authorization names".into(),
+            );
+        }
         let id = authorization.id()?;
         info!(
             "payee {} authorized invoices of {}..{} msat until {}",
@@ -441,10 +660,14 @@ impl Gateway {
                 authorization_id: HandledDelegationId(id.0),
                 payee: *authorization.payee.as_bytes(),
                 authorization: (&authorization).into(),
-                preimage_server_relay,
+                preimage_server_addrs: servers.iter().map(Into::into).collect(),
                 registered_at: unix_now(),
             })
-            .map_err(db_error)
+            .map_err(db_error)?;
+        Ok(GatewayRegistration {
+            authorization: id,
+            management: None,
+        })
     }
 
     /// An invoice in the name of an offline payee, under its standing
@@ -465,10 +688,15 @@ impl Gateway {
                 && authorization.allows_amount(request.amount_msat)
                 && authorization.allows_description(request.description.as_deref())
             {
-                candidates.push((authorization, delegation.preimage_server_relay));
+                let addrs = delegation
+                    .preimage_server_addrs
+                    .iter()
+                    .map(PeerAddr::try_from)
+                    .collect::<Result<Vec<_>, String>>()?;
+                candidates.push((authorization, addrs));
             }
         }
-        let (authorization, preimage_server_relay) = candidates
+        let (authorization, addrs) = candidates
             .into_iter()
             .max_by_key(|(authorization, _)| authorization.valid_until)
             .ok_or("this payee authorized no invoice like this one")?;
@@ -484,39 +712,41 @@ impl Gateway {
         if expires_at <= now {
             return Err("invoice expiry must be in the future".into());
         }
-        let preimage_server = PeerAddr {
-            id: authorization.preimage_server,
-            relay: preimage_server_relay.clone(),
-        };
-        let issue = Request::PreimageIssue {
+        let issue = PreimageRequest::PreimageIssue {
             authorization: authorization.clone(),
             amount_msat: request.amount_msat,
             metadata: request.metadata.clone(),
         };
-        let issuance = match self.0.transport.request(&preimage_server, &issue).await? {
-            Response::PreimageIssued(Ok(issuance)) => issuance,
-            Response::PreimageIssued(Err(reason)) | Response::Error(reason) => {
-                return Err(format!("preimage server refused: {reason}"));
-            }
-            other => return Err(format!("unexpected answer from preimage server: {other:?}")),
-        };
-        issuance.verify(&authorization.preimage_server, &authorization)?;
-        if issuance.amount_msat != request.amount_msat
-            || !issuance.matches_metadata(request.metadata.as_ref())
-        {
-            return Err("preimage server issued the hash for another payment".into());
-        }
+        let servers = preimage_server_addrs(&authorization, &addrs);
+        let issued: IssuedHash = self
+            .ask_group(&servers, 0, &issue, |answer| match answer {
+                PreimageResponse::PreimageIssued(Ok(issued)) => {
+                    Self::check_issuances(
+                        &authorization,
+                        &issued.issuances,
+                        &issued.payment_hash,
+                        request.amount_msat,
+                        request.metadata.as_ref(),
+                    )?;
+                    Ok(issued)
+                }
+                PreimageResponse::PreimageIssued(Err(reason)) | PreimageResponse::Error(reason) => {
+                    Err(format!("refused: {reason}"))
+                }
+                other => Err(format!("unexpected answer: {other:?}")),
+            })
+            .await?;
         let terms = GatewayTerms {
-            payment_hash: issuance.payment_hash,
-            amount_msat: issuance.amount_msat,
+            payment_hash: issued.payment_hash,
+            amount_msat: request.amount_msat,
             authorization: authorization.clone(),
-            preimage_server_relay,
+            preimage_server_addrs: addrs,
             expires_at,
             payee_metadata: request.metadata,
         };
         let carried = GatewayMetadata::sign(
             &self.0.endpoint_secret,
-            issuance.to_metadata()?,
+            issued.issuances.clone(),
             terms.clone(),
         )?;
         let body = self.build(&carried, &terms, description).await?;
@@ -524,8 +754,7 @@ impl Gateway {
             body,
             authorization.payee,
             &self.0.endpoint_secret,
-            authorization.preimage_server,
-            issuance,
+            issued.issuances,
             authorization,
         );
         invoice.verify()?;
@@ -753,7 +982,7 @@ impl Gateway {
             let release = htlc
                 .preimage
                 .is_none()
-                .then_some((carried.preimage_metadata, terms));
+                .then_some((carried.issuances, terms));
             let gateway = self.clone();
             self.spawn(async move { gateway.finish(htlc, release, busy).await });
             return Ok(());
@@ -775,7 +1004,7 @@ impl Gateway {
                 expiry: commit.expiry,
                 descriptor: commit.descriptor,
             },
-            preimage_metadata: carried.preimage_metadata,
+            issuances: carried.issuances,
             terms,
             incoming_network: commit.network,
             claim_by,
@@ -810,7 +1039,7 @@ impl Gateway {
         let hash = forward.incoming.payment_hash;
         match self.verify_and_fund(&forward).await {
             Ok(htlc) => {
-                self.finish(htlc, Some((forward.preimage_metadata, forward.terms)), busy)
+                self.finish(htlc, Some((forward.issuances, forward.terms)), busy)
                     .await
             }
             Err(reason) => {
@@ -851,6 +1080,7 @@ impl Gateway {
             .saturating_add(self.policy().final_slack_secs);
         let mut htlc = PayeeHtlc {
             payment_hash: PayeeHtlcHash(hash.0),
+            payee: *authorization.payee.as_bytes(),
             incoming_network: forward.incoming_network.clone(),
             incoming: (&forward.incoming).into(),
             claim_by: forward.claim_by,
@@ -903,18 +1133,18 @@ impl Gateway {
     async fn finish(
         &self,
         mut htlc: PayeeHtlc,
-        release: Option<(Metadata, GatewayTerms)>,
+        release: Option<(Vec<PreimageIssuance>, GatewayTerms)>,
         _busy: BusyGuard,
     ) {
         if htlc.preimage.is_none() {
-            let Some((preimage_metadata, terms)) = release else {
+            let Some((issuances, terms)) = release else {
                 warn!(
-                    "forward {} is funded but has no preimage metadata to release with",
+                    "forward {} is funded but has no issuances to release with",
                     short(&htlc)
                 );
                 return;
             };
-            match self.release(&mut htlc, &preimage_metadata, &terms).await {
+            match self.release(&mut htlc, &issuances, &terms).await {
                 Ok(preimage) => {
                     info!("COMMIT {}: preimage released", short(&htlc));
                     htlc.preimage = Some(preimage.0);
@@ -934,55 +1164,72 @@ impl Gateway {
         }
     }
 
-    /// Present the HTLC to the payee to the preimage server, with what
-    /// the invoice carried from it, until it releases the preimage.
+    /// Present the HTLC to the payee to the preimage server group, with
+    /// what the invoice carried from it, until it releases the preimage:
+    /// to any of its servers, the next one each time one fails or is
+    /// still waiting for the HTLC. Gives up once every server in a row
+    /// refused it.
     async fn release(
         &self,
         htlc: &mut PayeeHtlc,
-        preimage_metadata: &Metadata,
+        issuances: &[PreimageIssuance],
         terms: &GatewayTerms,
     ) -> Result<Bytes32, String> {
         let hash = Bytes32(htlc.payment_hash.0);
         let funded = htlc.htlc.as_ref().ok_or("nothing was paid to the payee")?;
-        let request = Request::PreimageRelease(PreimageRelease {
-            preimage_metadata: preimage_metadata.clone(),
+        let request = PreimageRequest::PreimageRelease(PreimageRelease {
+            authorization: terms.authorization.clone(),
+            issuances: issuances.to_vec(),
             metadata: terms.payee_metadata.clone(),
             network: htlc.network.clone(),
             htlc: Htlc::try_from(funded)?,
-            authorization: terms.authorization.clone(),
         });
-        let preimage_server = terms.preimage_server();
+        let servers = terms.preimage_servers();
         let mut waiting = false;
-        loop {
+        let mut refusals = Vec::new();
+        for attempt in 0.. {
             // Learned meanwhile, from the payee's claim.
             if let Some(preimage) = lock(&self.0.learned).remove(&hash) {
                 return Ok(preimage);
             }
-            match self.0.transport.request(&preimage_server, &request).await {
-                Ok(Response::PreimageReleased(Ok(preimage)))
+            let server = &servers[attempt % servers.len()];
+            match self
+                .0
+                .transport
+                .call::<PreimageService>(server, &request)
+                .await
+            {
+                Ok(PreimageResponse::PreimageReleased(Ok(preimage)))
                     if hash.matches_preimage(&preimage) =>
                 {
                     return Ok(preimage);
                 }
-                Ok(Response::PreimageReleased(Ok(_))) => {
-                    return Err("preimage server released a wrong preimage".into());
+                Ok(PreimageResponse::PreimageReleased(Ok(_))) => {
+                    refusals.push(format!("{} released a wrong preimage", server.id));
                 }
-                Ok(Response::PreimageReleased(Err(reason))) => {
-                    return Err(format!("preimage server refused: {reason}"));
+                Ok(PreimageResponse::PreimageReleased(Err(reason))) => {
+                    refusals.push(format!("{} refused: {reason}", server.id));
                 }
-                Ok(Response::Pending) => {}
-                Ok(other) => warn!("unexpected answer from preimage server: {other:?}"),
-                Err(error) => warn!("asking the preimage server again: {error}"),
+                Ok(PreimageResponse::Pending) => refusals.clear(),
+                Ok(other) => warn!(
+                    "unexpected answer from preimage server {}: {other:?}",
+                    server.id
+                ),
+                Err(error) => warn!("preimage server {}: {error}", server.id),
+            }
+            if refusals.len() >= servers.len() {
+                return Err(format!("preimage servers refused: {}", refusals.join("; ")));
             }
             if unix_now() >= htlc.claim_by {
-                return Err("the preimage server did not release the preimage in time".into());
+                return Err("the preimage servers did not release the preimage in time".into());
             }
             if !waiting {
-                info!("COMMIT {}: waiting for the preimage server", hash.short());
+                info!("COMMIT {}: waiting for the preimage servers", hash.short());
                 waiting = true;
             }
             tokio::time::sleep(RETRY_INTERVAL).await;
         }
+        unreachable!("the attempts run until the preimage comes or time is up")
     }
 
     /// Claim the payer's HTLC, retrying until it expires.

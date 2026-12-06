@@ -9,11 +9,13 @@ use cassis_core::offline::{
     Signature,
 };
 use cassis_core::protocol::{FailReason, InvoiceNetwork, Metadata};
+use cassis_core::transport::PeerAddr;
 use cassis_core::{Bytes32, Ed25519PubKey, NetworkId, PubKey, StarknetAddress, XOnlyPubKey};
 use iroh_base::PublicKey;
 use std::convert::Infallible;
 
 pub mod v1;
+pub mod v2;
 
 /// A compressed secp256k1 public key: its parity byte and X coordinate.
 /// Stored as exactly 33 bytes, since serde and orangedb know arrays only
@@ -236,7 +238,8 @@ pub struct StoredPayeeGatewayReceiveAuthorization {
     pub kind: StoredPayeeGatewayReceiveAuthorizationKind,
     pub payee: [u8; 32],
     pub gateway: [u8; 32],
-    pub preimage_server: [u8; 32],
+    pub preimage_threshold: u8,
+    pub preimage_servers: Vec<[u8; 32]>,
     pub description: Option<String>,
     pub valid_from: u64,
     pub valid_until: u64,
@@ -246,6 +249,34 @@ pub struct StoredPayeeGatewayReceiveAuthorization {
     pub destinations: Vec<StoredGatewayDestination>,
     /// 64 bytes.
     pub signature: Vec<u8>,
+}
+
+/// A [`PeerAddr`].
+#[orangedb::embed]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredPeerAddr {
+    pub id: [u8; 32],
+    pub relay: Option<String>,
+}
+
+impl From<&PeerAddr> for StoredPeerAddr {
+    fn from(addr: &PeerAddr) -> Self {
+        Self {
+            id: *addr.id.as_bytes(),
+            relay: addr.relay.clone(),
+        }
+    }
+}
+
+impl TryFrom<&StoredPeerAddr> for PeerAddr {
+    type Error = String;
+
+    fn try_from(addr: &StoredPeerAddr) -> Result<Self, String> {
+        Ok(Self {
+            id: endpoint_key(&addr.id)?,
+            relay: addr.relay.clone(),
+        })
+    }
 }
 
 /// A stored value that no longer reads as its wire type.
@@ -665,7 +696,12 @@ impl From<&PayeeGatewayReceiveAuthorization> for StoredPayeeGatewayReceiveAuthor
             },
             payee: *authorization.payee.as_bytes(),
             gateway: *authorization.gateway.as_bytes(),
-            preimage_server: *authorization.preimage_server.as_bytes(),
+            preimage_threshold: authorization.preimage_threshold,
+            preimage_servers: authorization
+                .preimage_servers
+                .iter()
+                .map(|server| *server.as_bytes())
+                .collect(),
             description: authorization.description.clone(),
             valid_from: authorization.valid_from,
             valid_until: authorization.valid_until,
@@ -697,7 +733,12 @@ impl TryFrom<&StoredPayeeGatewayReceiveAuthorization> for PayeeGatewayReceiveAut
             },
             payee: endpoint_key(&authorization.payee)?,
             gateway: endpoint_key(&authorization.gateway)?,
-            preimage_server: endpoint_key(&authorization.preimage_server)?,
+            preimage_threshold: authorization.preimage_threshold,
+            preimage_servers: authorization
+                .preimage_servers
+                .iter()
+                .map(endpoint_key)
+                .collect::<Result<_, String>>()?,
             description: authorization.description.clone(),
             valid_from: authorization.valid_from,
             valid_until: authorization.valid_until,
@@ -759,7 +800,8 @@ mod tests {
             &[1; 32],
             PayeeGatewayReceiveAuthorizationKind::Standing,
             endpoint_public_key(&[2; 32]),
-            endpoint_public_key(&[3; 32]),
+            2,
+            vec![endpoint_public_key(&[3; 32]), endpoint_public_key(&[5; 32])],
             Some("coffee".into()),
             1000,
             2000,

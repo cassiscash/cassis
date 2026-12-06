@@ -3,11 +3,6 @@
 Status: draft. Sections marked TODO are not specified yet; until they
 are, the code in `cassis-core` is the reference.
 
-Specified ahead of the code: section 5, the receive authorization v4
-(3.3), the preimage issuance v3 (3.4) and the invoice v4 (3.5).
-`cassis-core` still implements the versions before them, with a single
-preimage server.
-
 ## 1. Parties and keys
 
 - **Payer**: pays an invoice.
@@ -630,7 +625,7 @@ with the authorization's group. It answers
 ```json
 {"GatewayAuthorized": {"Ok": {
   "authorization": "<authorization id>",
-  "management": "hyperb://<gateway admin endpoint>#pair=<secret>" | null
+  "management": "https://gateway.example/manage?token=<secret>" | null
 }}}
 ```
 
@@ -735,14 +730,15 @@ answered with what the gateway funded to the sender as payee since then:
   "payment_hash": "<hex>",
   "network": "cashu::mint.example.com",
   "amount_msat": 21000000,
-  "expiry": 1765555200,
-  "descriptor": { ... },
+  "expiry": 1765555200 | null,
+  "descriptor": { ... } | null,
   "state": "funded" | "released" | "claimed" | "refunded" | "failed",
   "reason": null,
   "at": 1765468800
 }]}}
 ```
 
+`expiry` and `descriptor` are unknown while the HTLC is being funded.
 A convenience: the preimage servers' log (5.4.4) is the record, and the
 HTLC on its network the truth.
 
@@ -770,10 +766,23 @@ capability to its own dashboard for the payee's settings. The payee's
 wallet opens it, or gives it to someone else (a shop's staff, an
 accountant, a developer), who never needs the payee's key.
 
-A gateway should make it a hyperb pairing link to its dashboard endpoint,
-`hyperb://<endpoint>#pair=<secret>`, as `cassis-admin` serves: the holder
-opens it with a hyperb renderer, over iroh. The secret carries at least
-128 random bits. At most one link is valid per payee at a time.
+It is one of:
+
+- an `https:` (or, locally, `http:`) URL carrying its own authorization
+  token, which the user opens in a browser;
+- a `cop:` URL, a Cassis Order Protocol portal, which the wallet opens;
+- a `hyperb:` URL, a hyperb app over iroh such as a pairing link to the
+  gateway's dashboard, `hyperb://<endpoint>#pair=<secret>`, as
+  `cassis-admin` serves, which the wallet opens.
+
+Wallets refuse other schemes. The secret it carries has at least 128
+random bits. At most one link is valid per payee at a time.
+
+Wallets keep the link with the delegation it came with. An app
+embedding a wallet may also pick the gateway and the preimage server
+group for it, and hand over links of the same kinds to configure them
+further, before the authorization is signed: the wallet keeps those with
+the delegation too.
 
 Whoever holds it may do anything the gateway offers that neither moves
 the payee's money nor speaks for the payee: change what the gateway

@@ -32,7 +32,7 @@ use cassis_core::keys::NodeKeys;
 use cassis_core::network::{HtlcFunder, HtlcReceiver, Network, NetworkId};
 use cassis_core::protocol::{Request, Response};
 use cassis_core::routing::HopLimits;
-use cassis_core::transport::{Handler, Transport};
+use cassis_core::transport::{Handler, Services, Transport};
 use cassis_core::{Bytes32, XOnlyPubKey};
 use iroh_base::PublicKey;
 use std::collections::{HashMap, HashSet};
@@ -41,8 +41,9 @@ use std::time::Duration;
 use tracing::{Instrument, Span};
 
 pub use offline::{
-    OfflineEndpoints, RedeemReport, authorize_gateway, create_gateway_invoice,
-    redeem_offline_payments,
+    AuthorizedGateway, ConfigLink, ConfigLinkKind, DelegationRequest, FixedProviders,
+    GatewayChoice, OfflineEndpoints, OfflineProviders, PreimageChoice, RedeemReport,
+    authorize_gateway, create_gateway_invoice, redeem_offline_payments, revoke_delegation,
 };
 pub use payee::{build_invoice, create_invoice};
 pub use payer::{
@@ -148,7 +149,7 @@ impl Node {
                 Box::pin(async move { node.handle(request, peer).await })
             });
             let transport = node.0.transport.clone();
-            node.spawn(async move { transport.serve(handler).await });
+            node.spawn(async move { transport.serve(Services::hop(handler)).await });
             node.spawn(node.clone().settle_loop(settle_interval));
         }
         Ok(node)
@@ -351,14 +352,6 @@ impl Node {
                     None => Response::Error("this node does not route".into()),
                 }
             }
-            Request::PreimageIssue { .. }
-            | Request::PreimageRelease(_)
-            | Request::PreimagePayments { .. } => {
-                Response::Error("this node is not a preimage server".into())
-            }
-            Request::GatewayInvoice(_)
-            | Request::GatewayAuthorize { .. }
-            | Request::GatewayInvoiceFor(_) => Response::Error("this node is not a gateway".into()),
         }
     }
 

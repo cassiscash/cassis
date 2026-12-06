@@ -83,9 +83,9 @@ export interface Invoice {
   gateway?: string;
   /** Ed25519 by `gateway`, hex, over everything but the signatures. */
   gateway_signature?: string;
-  /** On invoices a gateway issued alone, under `payee_authorization`. */
-  preimage_server?: string;
-  preimage_server_issuance?: unknown;
+  /** On invoices a gateway issued alone, under `payee_authorization`:
+   * the issuances of its hash by the preimage servers it names. */
+  preimage_issuances?: unknown[];
   payee_authorization?: unknown;
 }
 export interface Commit {
