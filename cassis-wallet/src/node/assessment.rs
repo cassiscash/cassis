@@ -5,8 +5,10 @@
 //! **Credits.** The payer expects what it bought, less one upfront fee
 //! per hop the router EXECUTEd and may have funded an outgoing HTLC for
 //! (see [`FailReason::keeps_upfront_fee`](cassis_core::protocol::FailReason::keeps_upfront_fee)),
-//! plus the refund part of the fee of every hop that settled
-//! ([`Prepared::upfront_refund_msat`](cassis_core::protocol::Prepared::upfront_refund_msat)).
+//! plus the failure fee of every hop that settled
+//! ([`UpfrontTerms::failure_fee_msat`](cassis_core::protocol::UpfrontTerms::failure_fee_msat))
+//! and the upfront refueling it was paid
+//! ([`Prepare::upfront_refueling_msat`](cassis_core::protocol::Prepare::upfront_refueling_msat)).
 //! The router gives that back once it learns the preimage: the payer
 //! takes any of it the credits reported show, and expects all of it
 //! [`REFUND_GRACE_SECS`] after the payment succeeded. A router reporting other credits within
@@ -239,13 +241,14 @@ impl RouterAssessment {
         given
     }
 
-    /// A hop through the router for `payer` settled: it owes the refund
-    /// part of its upfront fee, `upfront_refund_msat`, back.
-    pub fn settled(&mut self, payer: &[u8; 32], upfront_refund_msat: u64, now: u64) {
-        if upfront_refund_msat > 0 {
+    /// A hop through the router for `payer` settled: it owes the credits
+    /// `credited_msat` back, the failure fee of its upfront fees and
+    /// the upfront refueling it was paid.
+    pub fn settled(&mut self, payer: &[u8; 32], credited_msat: u64, now: u64) {
+        if credited_msat > 0 {
             self.owed_refunds.push(OwedRefund {
                 payer: *payer,
-                amount_msat: upfront_refund_msat,
+                amount_msat: credited_msat,
                 at: now,
             });
         }

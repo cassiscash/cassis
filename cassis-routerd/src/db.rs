@@ -146,6 +146,9 @@ pub mod db_schema {
         /// The part of the fee to give back once it settles, until it
         /// is.
         pub upfront_refund_msat: u64,
+        /// What the payer had PREPARE set aside for its credits, to add
+        /// once it settles, until it does.
+        pub upfront_refueling_msat: u64,
         pub outcome: AttemptOutcome,
         pub at: u64,
     }
@@ -239,11 +242,13 @@ pub mod db_schema {
                 self.balance_msat = self.balance_msat.saturating_add(attempt.upfront_fee_msat);
                 attempt.upfront_fee_msat = 0;
                 attempt.upfront_refund_msat = 0;
+                attempt.upfront_refueling_msat = 0;
             }
         }
 
         /// Give the attempt of `operation_id` the refund part of its
-        /// upfront fee back: it learned the preimage, so it settles.
+        /// upfront fee back, and add its refueling: it learned the
+        /// preimage, so it settles.
         pub fn settling(&mut self, operation_id: [u8; 16]) {
             if let Some(attempt) = self
                 .attempts
@@ -252,9 +257,11 @@ pub mod db_schema {
             {
                 self.balance_msat = self
                     .balance_msat
-                    .saturating_add(attempt.upfront_refund_msat);
+                    .saturating_add(attempt.upfront_refund_msat)
+                    .saturating_add(attempt.upfront_refueling_msat);
                 attempt.upfront_fee_msat -= attempt.upfront_refund_msat;
                 attempt.upfront_refund_msat = 0;
+                attempt.upfront_refueling_msat = 0;
             }
         }
 

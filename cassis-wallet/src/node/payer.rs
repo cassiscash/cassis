@@ -682,9 +682,9 @@ impl Node {
             // its upfront fee once it may have funded its outgoing HTLC,
             // whatever the outcome.
             let fee = match &reply {
-                Ok(Response::Executed(_)) => Some(prepared[i].upfront_fee_msat),
+                Ok(Response::Executed(_)) => Some(prepared[i].upfront.fee_msat()),
                 Ok(Response::HopFailed(reason)) if reason.keeps_upfront_fee() => {
-                    Some(prepared[i].upfront_fee_msat)
+                    Some(prepared[i].upfront.fee_msat())
                 }
                 Ok(Response::HopFailed(_)) => Some(0),
                 _ => None,
@@ -763,10 +763,14 @@ impl Node {
         let now = unix_now();
         for ((announcement, hop), prepared) in route.iter().zip(&hops).zip(&prepared) {
             let routed = hop.routed(None);
-            let refund = prepared.upfront_refund_msat;
+            // What the router gives back to the credits once it settles.
+            let credited = prepared
+                .upfront
+                .failure_fee_msat
+                .saturating_add(hop.prepare.upfront_refueling_msat);
             self.note(&announcement.node_pubkey, |a| {
                 a.succeeded(routed);
-                a.settled(&payer, refund, now);
+                a.settled(&payer, credited, now);
             });
         }
 
@@ -816,11 +820,16 @@ impl Node {
         for (i, reply) in replies.into_iter().enumerate() {
             let error = match reply {
                 Ok(Response::Prepared(Ok(reply)))
-                    if reply.upfront_fee_msat > route[i].upfront_fee_msat =>
+                    if reply.upfront.always_outgoing_fee_msat
+                        > route[i].upfront_always_outgoing_fee_msat
+                        || reply.upfront.failure_fee_msat > route[i].upfront_failure_fee_msat =>
                 {
                     HopError::PrepareRefused(format!(
-                        "charges an upfront fee of {} msat, {} msat announced",
-                        reply.upfront_fee_msat, route[i].upfront_fee_msat
+                        "charges upfront fees of {} + {} msat, {} + {} msat announced",
+                        reply.upfront.always_outgoing_fee_msat,
+                        reply.upfront.failure_fee_msat,
+                        route[i].upfront_always_outgoing_fee_msat,
+                        route[i].upfront_failure_fee_msat
                     ))
                 }
                 Ok(Response::Prepared(Ok(reply))) => {
@@ -865,11 +874,11 @@ impl Node {
         let now = unix_now();
         let mut short = Vec::new();
         for (i, (hop, reply)) in route.iter().zip(prepared).enumerate() {
-            let fee = reply.upfront_fee_msat;
+            let fee = reply.upfront.fee_msat();
             if fee == 0 {
                 continue;
             }
-            let credits = reply.upfront_credits_msat;
+            let credits = reply.upfront.credits_msat;
             match self.assess(&hop.node_pubkey, |a| a.reconcile(&payer, credits, fee, now)) {
                 Ok(Reconciled::Agreed) => {}
                 Ok(Reconciled::Followed) => info!(
@@ -882,7 +891,7 @@ impl Node {
                 }
                 Err(error) => warn!("assessing {}: {error}", hop.autoname()),
             }
-            if reply.upfront_payment_hash.is_some() {
+            if reply.upfront.payment_hash.is_some() {
                 short.push(i);
             }
         }
@@ -913,10 +922,10 @@ impl Node {
                 .map_or(BASE_PREPAYMENT_MULTIPLE, |a| a.prepayment_multiple(now));
             let max_fee = route[..=i]
                 .iter()
-                .map(|hop| hop.upfront_fee_msat)
+                .map(|hop| hop.upfront_fee_msat())
                 .max()
                 .unwrap_or(0)
-                .max(prepared.upfront_fee_msat);
+                .max(prepared.upfront.fee_msat());
             let amount_msat = upfront_payment_msat(multiple, max_fee).max(hop.min_htlc_msat);
             let invoice = upfront_invoice(hop, prepared, amount_msat)?;
             info!(
@@ -1152,6 +1161,7 @@ fn plan_hops(
                     outgoing_network: announcement.to.clone(),
                     incoming_expiry: plan.expiries[i],
                     outgoing_expiry: plan.expiries[i + 1],
+                    upfront_refueling_msat: plan.upfront_refuelings_msat[i],
                 },
             })
         })
@@ -1173,7 +1183,7 @@ fn upfront_invoice(
             hop.from
         ));
     }
-    let (payment_hash, metadata) = prepared.upfront_payment(amount_msat)?;
+    let (payment_hash, metadata) = prepared.upfront.payment(amount_msat)?;
     let payee = hop
         .iroh_peer_id
         .trim()

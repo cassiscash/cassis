@@ -24,7 +24,7 @@ by these keys.
 
 ## 2. Transport
 
-Peers talk over iroh with the ALPN `cassis-hop/11`. Each request is one
+Peers talk over iroh with the ALPN `cassis-hop/12`. Each request is one
 JSON message on its own stream, answered by exactly one response.
 
 A payment over a route of `n` routers runs:
@@ -50,20 +50,28 @@ outcome.
 
 TODO: the exact JSON shape of each request and response.
 
-### 2.1 Upfront fees
+### 2.1 Fees
 
-A router may announce an `upfront_fee_msat` tag on a route. It charges
-that fee from **credits** the payer holds with it, keyed by the iroh key
-the payer PREPAREs from, once for every hop it EXECUTEs and funds an
-outgoing HTLC for, whatever comes of the payment. The fee is not part
-of the HTLC amounts.
+A route announces its fees in four tags, all in msat but the last:
 
-By default a route's fees cover what its HTLCs cost the router:
+- `conditional_incoming_fee`: taken in the HTLC, so only when the
+  payment succeeds; by default it covers claiming the incoming HTLC;
+- `conditional_relative_fee`: the same, in parts per million of the
+  amount the hop forwards;
+- `upfront_always_outgoing_fee`: charged from **credits** the payer
+  holds with the router, keyed by the iroh key the payer PREPAREs from,
+  once for every hop it EXECUTEs and funds an outgoing HTLC for,
+  whatever comes of the payment; by default it covers funding the
+  outgoing HTLC;
+- `upfront_failure_fee`: charged like the one above, but given back
+  once the hop settles; by default it covers refunding the outgoing
+  HTLC, which a settled hop never does.
 
-- the base fee, paid in the HTLC and so only on success, covers
-  claiming the incoming HTLC: the claim cost of `from`;
-- the upfront fee covers funding the outgoing HTLC and refunding it:
-  the funding and refund costs of `to`.
+The payer works out what it pays when: the upfront fees are the sum of
+the last two, of which only the first is lost when the payment
+succeeds; the conditional fees are taken in the HTLC amounts, the
+relative one on the amount the hop forwards. The upfront fees are not
+part of the HTLC amounts.
 
 | Network kind                      | Funding  | Refund   | Claim    |
 |-----------------------------------|----------|----------|----------|
@@ -76,38 +84,51 @@ By default a route's fees cover what its HTLCs cost the router:
 | Cashu                             | 1 sat    | 0        | 0        |
 | Fedimint, Arkade                  | 0        | 0        | 0        |
 
-A hop that settles never refunds, so the part of the upfront fee that
-pays for a refund is given back to the credits as soon as the router
-learns the preimage.
+The defaults are the claim cost of `from` for `conditional_incoming_fee`,
+and the funding and refund costs of `to` for `upfront_always_outgoing_fee`
+and `upfront_failure_fee`.
+
+A PREPARE may carry `upfront_refueling_msat` (default 0): part of its
+`amount_msat` the router keeps for the payer's credits, neither
+forwarded nor a fee, so that
+
+```
+amount_msat >= outgoing_amount_msat + conditional fees + upfront_refueling_msat
+```
+
+The router adds it to the credits once it learns the preimage, so only
+when the payment completes.
 
 A PREPARE the router accepts answers with:
 
 - `target`: what the incoming HTLC locks to;
-- `upfront_fee_msat`: what EXECUTE will charge, at most the announced;
-- `upfront_refund_msat`: the part of it given back once the router
-  learns the preimage;
-- `upfront_credits_msat`: the payer's credits, bought less charged;
-- when the credits, less the fees the payer's other pending PREPAREs
-  hold, do not cover the fee: `upfront_payment_hash` and
-  `upfront_payment_metadata`. Otherwise the PREPARE holds the fee.
+- `upfront`, an object with:
+  - `always_outgoing_fee_msat`: what EXECUTE will charge whatever comes
+    of the hop, at most the announced;
+  - `failure_fee_msat`: what it charges on top, given back once the
+    router learns the preimage, at most the announced;
+  - `credits_msat`: the payer's credits, bought less charged;
+  - when the credits, less the fees the payer's other pending PREPAREs
+    hold, do not cover the fees: `payment_hash` and `payment_metadata`.
+    Otherwise the PREPARE holds the fees.
 
-EXECUTE charges the fee as it journals the hop, and fails without
-forwarding when the credits do not cover it. A hop that fails before
-it funds the outgoing HTLC gives the fee back: it was not forwarded
+EXECUTE charges both fees as it journals the hop, and fails without
+forwarding when the credits do not cover them. A hop that fails before
+it funds the outgoing HTLC gives them back: it was not forwarded
 (`NetworkUnavailable`), its incoming HTLC did not verify in time
 (`IncomingRejected`, `ExpiredWhileVerifying`), or funding the outgoing
 one did not start or was refused (`InvalidOutgoingTarget`,
-`JournalingFailed`, `OutgoingFundingRefused`). It keeps the fee once
+`JournalingFailed`, `OutgoingFundingRefused`). It keeps them once
 it may have funded one (`InterruptedWhileFunding`,
 `PreimageNotReceived`, `ClaimFailed`, or `Executed`), less
-`upfront_refund_msat` once it learns the preimage.
+the failure fee, and plus the refueling, once it learns the preimage.
 
-The payer expects the credits to show the refund parts of the hops
-that settled within an hour of the payment succeeding.
+The payer expects the credits to show the failure fees and refuelings
+of the hops that settled within an hour of the payment succeeding.
 
 To buy credits the payer pays the router an invoice it builds itself:
 direct, unsigned, payable at the PREPARE `target` (any network but
-Lightning, whose targets are per payment), under `upfront_payment_hash`,
+Lightning, whose targets are per payment), under `payment_hash`,
 for the amount it chooses, with the metadata
 
 ```

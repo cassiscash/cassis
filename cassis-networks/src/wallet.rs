@@ -192,7 +192,6 @@ impl Wallet {
             Wallet::Cashu(_) => Can {
                 issue: Some("Cashu token"),
                 redeem: Some("Cashu token"),
-                note: Some("A token is money: whoever has it can redeem it."),
                 ..Can::default()
             },
             #[cfg(feature = "fedimint")]
@@ -201,7 +200,6 @@ impl Wallet {
                 issue: Some("Ecash notes"),
                 redeem: Some("Ecash notes"),
                 deposit: Some("Peg-in address"),
-                note: Some("Ecash notes are money: whoever has them can redeem them."),
                 ..Can::default()
             },
             #[cfg(feature = "liquid")]

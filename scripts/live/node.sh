@@ -96,7 +96,7 @@ route() {
   done
   for ends in "$first $second" "$second $first"; do
     read -r from to <<< "$ends"
-    admin_act "$name" route.set "{\"from\":\"$from\",\"to\":\"$to\",\"fee_base_msat\":1000,\"fee_ppm\":500,\"test_money\":true$(route_extras "$name" "$from")}"
+    admin_act "$name" route.set "{\"from\":\"$from\",\"to\":\"$to\",\"conditional_incoming_fee_msat\":1000,\"conditional_relative_fee_ppm\":500,\"test_money\":true$(route_extras "$name" "$from")}"
   done
   for network in "$first" "$second"; do
     network_open "$name" "$network"

@@ -86,10 +86,10 @@ pub fn drafts(config: &Config) -> Map<String, Value> {
 
 fn route_values(route: &RouteConfig) -> Value {
     json!({
-        "fee_base_msat": route.base_fee_msat(),
-        "fee_ppm": route.fee_ppm,
-        "upfront_fee_msat": route.upfront_fee_msat(),
-        "upfront_refund_msat": route.upfront_refund_msat(),
+        "conditional_incoming_fee_msat": route.conditional_incoming_fee_msat(),
+        "conditional_relative_fee_ppm": route.conditional_relative_fee_ppm,
+        "upfront_always_outgoing_fee_msat": route.upfront_always_outgoing_fee_msat(),
+        "upfront_failure_fee_msat": route.upfront_failure_fee_msat(),
         "incoming_delta_secs": route.incoming_delta_secs,
         "test_money": route.test_money,
     })
@@ -113,10 +113,10 @@ pub fn new_drafts(config: &Config) -> Map<String, Value> {
         json!({
             "from": from,
             "to": to,
-            "fee_base_msat": fee(|from, _| routing::default_base_fee_msat(from)),
-            "fee_ppm": 500,
-            "upfront_fee_msat": fee(|_, to| routing::default_upfront_fee_msat(to)),
-            "upfront_refund_msat": fee(|_, to| routing::default_upfront_refund_msat(to)),
+            "conditional_incoming_fee_msat": fee(|from, _| routing::default_conditional_incoming_fee_msat(from)),
+            "conditional_relative_fee_ppm": 500,
+            "upfront_always_outgoing_fee_msat": fee(|_, to| routing::default_upfront_always_outgoing_fee_msat(to)),
+            "upfront_failure_fee_msat": fee(|_, to| routing::default_upfront_failure_fee_msat(to)),
             "test_money": false,
         }),
     );
@@ -312,24 +312,24 @@ fn routes(ctx: &Context) -> Node {
 fn fees(el: &str, d: &str) -> Node {
     row(format!("{el}fees")).wrap(true).children([
         number(
-            format!("{el}fee_base_msat"),
-            "Base fee (msat)",
-            &format!("{d}fee_base_msat"),
+            format!("{el}conditional_incoming_fee_msat"),
+            "Conditional incoming fee (msat)",
+            &format!("{d}conditional_incoming_fee_msat"),
         ),
         number(
-            format!("{el}fee_ppm"),
-            "Proportional fee (ppm)",
-            &format!("{d}fee_ppm"),
+            format!("{el}conditional_relative_fee_ppm"),
+            "Conditional relative fee (ppm)",
+            &format!("{d}conditional_relative_fee_ppm"),
         ),
         number(
-            format!("{el}upfront_fee_msat"),
-            "Upfront fee (msat)",
-            &format!("{d}upfront_fee_msat"),
+            format!("{el}upfront_always_outgoing_fee_msat"),
+            "Upfront always outgoing fee (msat)",
+            &format!("{d}upfront_always_outgoing_fee_msat"),
         ),
         number(
-            format!("{el}upfront_refund_msat"),
-            "Given back on success (msat)",
-            &format!("{d}upfront_refund_msat"),
+            format!("{el}upfront_failure_fee_msat"),
+            "Upfront failure fee, given back on success (msat)",
+            &format!("{d}upfront_failure_fee_msat"),
         ),
     ])
 }
