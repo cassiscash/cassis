@@ -702,7 +702,7 @@ impl Node {
                     self.discard_hops(&hops[i..]).await;
                     let error = HopError::OutgoingRejected;
                     let failed = hops[i - 1].routed(Some(error.to_string()));
-                    self.note(&route[i - 1].node_pubkey, |a| a.failed_execute(failed));
+                    self.note_failure(&route[i - 1], |a| a.failed_execute(failed));
                     return Ok(PayReport::failed(
                         PayPhase::Execute,
                         route.clone(),
@@ -717,7 +717,7 @@ impl Node {
                         other => HopError::Unresponsive(unexpected(other)),
                     };
                     let failed = hop.routed(Some(error.to_string()));
-                    self.note(&route[i].node_pubkey, |a| a.failed_execute(failed));
+                    self.note_failure(&route[i], |a| a.failed_execute(failed));
                     return Ok(PayReport::failed(
                         PayPhase::Execute,
                         route.clone(),
@@ -826,7 +826,7 @@ impl Node {
                 other => HopError::Unresponsive(unexpected(other)),
             };
             let failed = hops[i].routed(Some(error.to_string()));
-            self.note(&route[i].node_pubkey, |a| a.failed_prepare(failed));
+            self.note_failure(&route[i], |a| a.failed_prepare(failed));
             refused = Some((i, error));
             break;
         }
@@ -971,6 +971,20 @@ impl Node {
     }
 
     /// [`Node::assess`], logging a failure to keep it.
+    /// Record a failure of `hop`'s router with `failed`, logging the
+    /// blacklisting it brings about, if any.
+    fn note_failure(
+        &self,
+        hop: &RouteAnnouncement,
+        failed: impl FnOnce(&mut RouterAssessment) -> Option<String>,
+    ) {
+        match self.assess(&hop.node_pubkey, failed) {
+            Ok(Some(reason)) => warn!("blacklisting {}: {reason}", hop.autoname()),
+            Ok(None) => {}
+            Err(error) => warn!("assessing {}: {error}", hop.autoname()),
+        }
+    }
+
     fn note(&self, router: &XOnlyPubKey, change: impl FnOnce(&mut RouterAssessment)) {
         if let Err(error) = self.assess(router, change) {
             warn!("assessing router {}: {error}", router.to_hex());

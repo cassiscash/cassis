@@ -8,18 +8,25 @@
 //! one upfront fee of that (a DISCARD or an EXECUTE answer lost on the
 //! way, say) is taken at its word, and the tweak recorded; further off,
 //! or tweaked again within [`TWEAK_MIN_ATTEMPTS`] executed attempts, it
-//! is blacklisted. Blacklistings last [`BLACKLIST_SECS`], doubled for
-//! every earlier one still in the history, up to 32 times.
+//! is blacklisted.
+//!
+//! **Demerits.** Every failure and tweak counts against the router, by
+//! how much it says about it ([`PREPARE_FAILURE_DEMERITS`],
+//! [`EXECUTE_FAILURE_DEMERITS`], [`TWEAK_DEMERITS`]) and decayed by its
+//! age, halving every [`HALF_LIFE_SECS`]. Those since the last
+//! blacklisting reaching [`BLACKLIST_DEMERITS`] blacklist the router.
+//!
+//! Blacklistings last [`BLACKLIST_SECS`], doubled for every earlier one
+//! still in the history, up to 32 times.
 //!
 //! **Prepayment.** Credits are bought at
 //! `max(multiple * the highest upfront fee of the route up to the
 //! router, MIN_UPFRONT_PAYMENT_MSAT)`. The multiple is
 //! [`BASE_PREPAYMENT_MULTIPLE`], doubled for a trusted router and doubled
 //! again for one that is also busy (see
-//! [`RouterAssessment::prepayment_multiple`]). Trust weighs every event
-//! of the history by its age, halving every [`HALF_LIFE_SECS`]: the
-//! decayed successes against the decayed failures, tweaks and
-//! blacklistings, each counted by how much it says about the router.
+//! [`RouterAssessment::prepayment_multiple`]). Trust weighs the
+//! decayed successes against all the demerits, blacklistings included
+//! ([`BLACKLISTING_DEMERITS`]).
 
 use crate::db::{
     BalanceTweak, Blacklisting, RoutedPayment, RouterAssessment, RouterKey, UpfrontAccount,
@@ -39,6 +46,17 @@ pub const MIN_UPFRONT_PAYMENT_MSAT: u64 = 20_000;
 pub const BASE_PREPAYMENT_MULTIPLE: u64 = 5;
 /// How fast the history is forgotten.
 pub const HALF_LIFE_SECS: u64 = 14 * 24 * 60 * 60;
+/// Demerits of a PREPARE failure: nothing was locked yet.
+pub const PREPARE_FAILURE_DEMERITS: f64 = 0.25;
+/// Demerits of an EXECUTE failure: funds stay locked until expiry.
+pub const EXECUTE_FAILURE_DEMERITS: f64 = 2.0;
+/// Demerits of a tweak of the credits the router reports.
+pub const TWEAK_DEMERITS: f64 = 3.0;
+/// Demerits of a blacklisting, which only weigh on trust.
+pub const BLACKLISTING_DEMERITS: f64 = 10.0;
+/// Decayed demerits since the last blacklisting that blacklist the
+/// router: five recent EXECUTE failures, say.
+pub const BLACKLIST_DEMERITS: f64 = 10.0;
 /// Decayed successes a router needs to be trusted.
 const TRUSTED_SUCCESSES: f64 = 10.0;
 /// How many decayed successes each decayed demerit offsets for a router
@@ -145,8 +163,38 @@ impl RouterAssessment {
                     ),
                     now,
                 ),
-            _ => Reconciled::Followed,
+            _ => match self.check_demerits(now) {
+                Some(reason) => Reconciled::Blacklisted(reason),
+                None => Reconciled::Followed,
+            },
         }
+    }
+
+    /// The failures and tweaks since the router's last blacklisting,
+    /// decayed to `now`.
+    pub fn demerits(&self, now: u64) -> f64 {
+        let since = self.blacklistings.last().map_or(0, |b| b.at);
+        let decayed = |ats: &mut dyn Iterator<Item = u64>| -> f64 {
+            ats.filter(|at| *at > since).map(|at| decay(now, at)).sum()
+        };
+        PREPARE_FAILURE_DEMERITS * decayed(&mut self.prepare_failures.iter().map(|p| p.at))
+            + EXECUTE_FAILURE_DEMERITS * decayed(&mut self.execute_failures.iter().map(|p| p.at))
+            + TWEAK_DEMERITS * decayed(&mut self.balance_tweaks.iter().map(|t| t.at))
+    }
+
+    /// Blacklist the router if its [`RouterAssessment::demerits`] reach
+    /// [`BLACKLIST_DEMERITS`], unless it already is: why, if it does.
+    fn check_demerits(&mut self, now: u64) -> Option<String> {
+        if self.blacklisted(now) {
+            return None;
+        }
+        let demerits = self.demerits(now);
+        if demerits < BLACKLIST_DEMERITS {
+            return None;
+        }
+        let reason = format!("{demerits:.1} demerits since its last blacklisting");
+        self.blacklist(reason.clone(), now);
+        Some(reason)
     }
 
     /// Leave the router out of routes, for longer the more often it was.
@@ -185,12 +233,18 @@ impl RouterAssessment {
         push(&mut self.successes, payment);
     }
 
-    pub fn failed_prepare(&mut self, payment: RoutedPayment) {
+    /// Why the failure blacklisted the router, if it did.
+    pub fn failed_prepare(&mut self, payment: RoutedPayment) -> Option<String> {
+        let now = payment.at;
         push(&mut self.prepare_failures, payment);
+        self.check_demerits(now)
     }
 
-    pub fn failed_execute(&mut self, payment: RoutedPayment) {
+    /// Why the failure blacklisted the router, if it did.
+    pub fn failed_execute(&mut self, payment: RoutedPayment) -> Option<String> {
+        let now = payment.at;
         push(&mut self.execute_failures, payment);
+        self.check_demerits(now)
     }
 
     /// Upfront fees' worth of credits to buy at once:
@@ -199,19 +253,20 @@ impl RouterAssessment {
     /// a day.
     ///
     /// A router is trusted when its decayed successes are at least
-    /// [`TRUSTED_SUCCESSES`] and [`TRUSTED_RATIO`] times its decayed
-    /// demerits: half one per PREPARE failure, one per EXECUTE failure,
-    /// three per tweak of its credits, ten per blacklisting.
+    /// [`TRUSTED_SUCCESSES`] and [`TRUSTED_RATIO`] times all its decayed
+    /// demerits: [`PREPARE_FAILURE_DEMERITS`] per PREPARE failure,
+    /// [`EXECUTE_FAILURE_DEMERITS`] per EXECUTE failure,
+    /// [`TWEAK_DEMERITS`] per tweak of its credits and
+    /// [`BLACKLISTING_DEMERITS`] per blacklisting.
     pub fn prepayment_multiple(&self, now: u64) -> u64 {
-        let decayed = |ats: &mut dyn Iterator<Item = u64>| -> f64 {
-            ats.map(|at| 0.5f64.powf(now.saturating_sub(at) as f64 / HALF_LIFE_SECS as f64))
-                .sum()
-        };
+        let decayed =
+            |ats: &mut dyn Iterator<Item = u64>| -> f64 { ats.map(|at| decay(now, at)).sum() };
         let successes = decayed(&mut self.successes.iter().map(|p| p.at));
-        let demerits = 0.5 * decayed(&mut self.prepare_failures.iter().map(|p| p.at))
-            + decayed(&mut self.execute_failures.iter().map(|p| p.at))
-            + 3.0 * decayed(&mut self.balance_tweaks.iter().map(|t| t.at))
-            + 10.0 * decayed(&mut self.blacklistings.iter().map(|b| b.at));
+        let demerits = PREPARE_FAILURE_DEMERITS
+            * decayed(&mut self.prepare_failures.iter().map(|p| p.at))
+            + EXECUTE_FAILURE_DEMERITS * decayed(&mut self.execute_failures.iter().map(|p| p.at))
+            + TWEAK_DEMERITS * decayed(&mut self.balance_tweaks.iter().map(|t| t.at))
+            + BLACKLISTING_DEMERITS * decayed(&mut self.blacklistings.iter().map(|b| b.at));
         let trusted = successes >= TRUSTED_SUCCESSES && successes >= TRUSTED_RATIO * demerits;
         let busy = self.successes.len() >= HISTORY
             && self
@@ -232,6 +287,12 @@ pub fn upfront_payment_msat(multiple: u64, max_upfront_fee_msat: u64) -> u64 {
     multiple
         .saturating_mul(max_upfront_fee_msat)
         .max(MIN_UPFRONT_PAYMENT_MSAT)
+}
+
+/// What an event at `at` weighs at `now`: 1, halving every
+/// [`HALF_LIFE_SECS`].
+fn decay(now: u64, at: u64) -> f64 {
+    0.5f64.powf(now.saturating_sub(at) as f64 / HALF_LIFE_SECS as f64)
 }
 
 /// Append `event`, dropping the oldest beyond [`HISTORY`].
@@ -327,6 +388,28 @@ mod tests {
         // Blacklisted again: twice as long.
         router.blacklist("again".into(), 0);
         assert_eq!(router.blacklisted_until, Some(2 * DAY));
+    }
+
+    #[test]
+    fn blacklists_on_demerits_since_the_last_blacklisting() {
+        let now = 100 * DAY;
+        let mut router = RouterAssessment::new([2; 32]);
+        // PREPARE failures alone never reach it within the history.
+        for _ in 0..HISTORY {
+            assert_eq!(router.failed_prepare(payment(now)), None);
+        }
+        assert_eq!(router.demerits(now), 5.0);
+        // Two EXECUTE failures more: 9 demerits.
+        for _ in 0..2 {
+            assert_eq!(router.failed_execute(payment(now)), None);
+        }
+        assert!(router.failed_execute(payment(now)).is_some());
+        assert!(router.blacklisted(now));
+        // Once it expires, the demerits before it no longer count.
+        let later = now + 2 * DAY;
+        assert_eq!(router.demerits(later), 0.0);
+        assert_eq!(router.failed_execute(payment(later)), None);
+        assert!(!router.blacklisted(later));
     }
 
     #[test]
