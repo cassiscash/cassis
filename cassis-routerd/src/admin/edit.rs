@@ -22,8 +22,8 @@ pub fn settings(doc: &mut DocumentMut, args: &Args) -> Result<(), String> {
 }
 
 /// Adds `from -> to` if missing, at the default fees unless given.
-/// Fields: `fee_base_msat`, `fee_ppm`, `incoming_delta_secs`,
-/// `test_money`.
+/// Fields: `conditional_incoming_fee_msat`, `conditional_relative_fee_ppm`,
+/// `upfront_always_outgoing_fee_msat`, `upfront_failure_fee_msat`, `incoming_delta_secs`, `test_money`.
 pub fn route(
     doc: &mut DocumentMut,
     from: &NetworkId,
@@ -39,16 +39,32 @@ pub fn route(
             route.insert("from", toml_edit::value(&from.0));
             route.insert("to", toml_edit::value(&to.0));
             route.insert(
-                "fee_base_msat",
-                toml_edit::value(toml_int(defaults.fee_base_msat)?),
+                "conditional_incoming_fee_msat",
+                toml_edit::value(toml_int(defaults.conditional_incoming_fee_msat)?),
             );
-            route.insert("fee_ppm", toml_edit::value(toml_int(defaults.fee_ppm)?));
+            route.insert(
+                "conditional_relative_fee_ppm",
+                toml_edit::value(toml_int(defaults.conditional_relative_fee_ppm)?),
+            );
+            route.insert(
+                "upfront_always_outgoing_fee_msat",
+                toml_edit::value(toml_int(defaults.upfront_always_outgoing_fee_msat)?),
+            );
+            route.insert(
+                "upfront_failure_fee_msat",
+                toml_edit::value(toml_int(defaults.upfront_failure_fee_msat)?),
+            );
             routes.push(route);
             routes.len() - 1
         }
     };
     let route = routes.get_mut(at).expect("found or pushed");
-    for key in ["fee_base_msat", "fee_ppm"] {
+    for key in [
+        "conditional_incoming_fee_msat",
+        "conditional_relative_fee_ppm",
+        "upfront_always_outgoing_fee_msat",
+        "upfront_failure_fee_msat",
+    ] {
         match args.number(key)? {
             Some(None) => return Err(format!("{key} is required")),
             fee => put_number(route, key, fee)?,
@@ -59,12 +75,8 @@ pub fn route(
         "incoming_delta_secs",
         args.number("incoming_delta_secs")?,
     )?;
-    if let Some(test_money) = args.flag("test_money")? {
-        put(
-            route,
-            "test_money",
-            test_money.filter(|b| *b).map(Value::from),
-        );
+    if let Some(flag) = args.flag("test_money")? {
+        put(route, "test_money", flag.filter(|b| *b).map(Value::from));
     }
     Ok(())
 }
@@ -142,7 +154,7 @@ mod tests {
 
     #[test]
     fn edits_keep_comments_and_unnamed_fields() {
-        let mut doc: DocumentMut = "# top\nmnemonic = \"x\"\n\n[[routes]]\nfrom = \"arkade\"\nto = \"lightning\"\nfee_base_msat = 1 # base\nfee_ppm = 2\n"
+        let mut doc: DocumentMut = "# top\nmnemonic = \"x\"\n\n[[routes]]\nfrom = \"arkade\"\nto = \"lightning\"\nconditional_incoming_fee_msat = 1 # base\nconditional_relative_fee_ppm = 2\n"
             .parse()
             .unwrap();
         let (from, to) = (id("arkade"), id("lightning"));
@@ -150,13 +162,13 @@ mod tests {
             &mut doc,
             &from,
             &to,
-            &args(json!({"fee_base_msat": "7", "incoming_delta_secs": 600, "test_money": true})),
+            &args(json!({"conditional_incoming_fee_msat": "7", "incoming_delta_secs": 600, "test_money": true})),
         )
         .unwrap();
         let text = doc.to_string();
         assert!(text.contains("# top\n"));
-        assert!(text.contains("fee_base_msat = 7 # base\n"));
-        assert!(text.contains("fee_ppm = 2\n"));
+        assert!(text.contains("conditional_incoming_fee_msat = 7 # base\n"));
+        assert!(text.contains("conditional_relative_fee_ppm = 2\n"));
         assert!(text.contains("incoming_delta_secs = 600\n"));
         assert!(text.contains("test_money = true\n"));
         // Empty unsets what is optional, and is refused for what is not.
@@ -169,7 +181,15 @@ mod tests {
         .unwrap();
         assert!(!doc.to_string().contains("incoming_delta_secs"));
         assert!(!doc.to_string().contains("test_money"));
-        assert!(route(&mut doc, &from, &to, &args(json!({"fee_ppm": null}))).is_err());
+        assert!(
+            route(
+                &mut doc,
+                &from,
+                &to,
+                &args(json!({"conditional_relative_fee_ppm": null}))
+            )
+            .is_err()
+        );
         remove_route(&mut doc, &from, &to).unwrap();
         assert!(!doc.to_string().contains("[[routes]]"));
     }

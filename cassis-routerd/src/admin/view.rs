@@ -8,7 +8,7 @@ use crate::config::{Config, RouteConfig};
 use cassis_admin::view::{act, ago, fact, field, number, options, short_hash, submit};
 use cassis_core::NetworkId;
 use cassis_core::OperationId;
-use cassis_core::routing::{ANNOUNCEMENT_MAX_AGE_SECS, route_d_tag};
+use cassis_core::routing::{self, ANNOUNCEMENT_MAX_AGE_SECS, route_d_tag};
 use cassis_routerd::db::{Hop, HopState};
 use cassis_wallet::stored::StoredFailReason;
 use hypereffect::vtree::{Node, badge, card, checkbox, column, list, row, select, tab, text};
@@ -86,8 +86,10 @@ pub fn drafts(config: &Config) -> Map<String, Value> {
 
 fn route_values(route: &RouteConfig) -> Value {
     json!({
-        "fee_base_msat": route.base_fee_msat(),
-        "fee_ppm": route.fee_ppm,
+        "conditional_incoming_fee_msat": route.conditional_incoming_fee_msat(),
+        "conditional_relative_fee_ppm": route.conditional_relative_fee_ppm,
+        "upfront_always_outgoing_fee_msat": route.upfront_always_outgoing_fee_msat(),
+        "upfront_failure_fee_msat": route.upfront_failure_fee_msat(),
         "incoming_delta_secs": route.incoming_delta_secs,
         "test_money": route.test_money,
     })
@@ -98,15 +100,23 @@ pub fn new_drafts(config: &Config) -> Map<String, Value> {
     let mut ids = config.networks.keys();
     let from = ids.next().cloned().unwrap_or_default();
     let to = ids.next().cloned().unwrap_or_default();
-    let base = NetworkId::parse(&to).map_or(0, |id| id.default_base_fee_msat());
+    let fee = |pick: fn(&NetworkId, &NetworkId) -> u64| match (
+        NetworkId::parse(&from),
+        NetworkId::parse(&to),
+    ) {
+        (Ok(from), Ok(to)) => pick(&from, &to),
+        _ => 0,
+    };
     let mut drafts = Map::new();
     drafts.insert(
         "new_route".into(),
         json!({
             "from": from,
             "to": to,
-            "fee_base_msat": base,
-            "fee_ppm": 500,
+            "conditional_incoming_fee_msat": fee(|from, _| routing::default_conditional_incoming_fee_msat(from)),
+            "conditional_relative_fee_ppm": 500,
+            "upfront_always_outgoing_fee_msat": fee(|_, to| routing::default_upfront_always_outgoing_fee_msat(to)),
+            "upfront_failure_fee_msat": fee(|_, to| routing::default_upfront_failure_fee_msat(to)),
             "test_money": false,
         }),
     );
@@ -302,14 +312,24 @@ fn routes(ctx: &Context) -> Node {
 fn fees(el: &str, d: &str) -> Node {
     row(format!("{el}fees")).wrap(true).children([
         number(
-            format!("{el}fee_base_msat"),
-            "Base fee (msat)",
-            &format!("{d}fee_base_msat"),
+            format!("{el}conditional_incoming_fee_msat"),
+            "Conditional incoming fee (msat)",
+            &format!("{d}conditional_incoming_fee_msat"),
         ),
         number(
-            format!("{el}fee_ppm"),
-            "Proportional fee (ppm)",
-            &format!("{d}fee_ppm"),
+            format!("{el}conditional_relative_fee_ppm"),
+            "Conditional relative fee (ppm)",
+            &format!("{d}conditional_relative_fee_ppm"),
+        ),
+        number(
+            format!("{el}upfront_always_outgoing_fee_msat"),
+            "Upfront always outgoing fee (msat)",
+            &format!("{d}upfront_always_outgoing_fee_msat"),
+        ),
+        number(
+            format!("{el}upfront_failure_fee_msat"),
+            "Upfront failure fee, given back on success (msat)",
+            &format!("{d}upfront_failure_fee_msat"),
         ),
     ])
 }

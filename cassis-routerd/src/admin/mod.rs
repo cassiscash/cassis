@@ -11,7 +11,7 @@
 //! | `settings.set`        | `name`, `nostr_relays`, `max_reservations`                |
 //! | `admin.set`           | `listen`, `iroh` (see [`cassis_admin`], as `peer.*`, `pairing.rotate` and `daemon.restart`) |
 //! | `network.*`, `wallet.*` | see [`hyperb_cassis_wallet`]                            |
-//! | `route.set`           | `from`, `to`, `fee_base_msat`, `fee_ppm`, `incoming_delta_secs`, `test_money` |
+//! | `route.set`           | `from`, `to`, `conditional_incoming_fee_msat`, `conditional_relative_fee_ppm`, `upfront_always_outgoing_fee_msat`, `upfront_failure_fee_msat`, `incoming_delta_secs`, `test_money` |
 //! | `route.remove`        | `from`, `to`                                              |
 //! | `routes.announce`     |                                                           |
 //! | `announcements.check` |                                                           |

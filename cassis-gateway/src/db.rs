@@ -3,7 +3,7 @@
 //! * [`HandledDelegation`]s: the standing authorizations payees gave it,
 //!   under which it issues invoices in their name.
 //! * [`PayeeHtlc`]s: the HTLCs it paid payees on with, each presented to
-//!   the payee's preimage server, with the payer's HTLC it claims once
+//!   the payee's preimage servers, with the payer's HTLC it claims once
 //!   the preimage is released.
 //!
 //! It keeps no invoice: an invoice it issued carries its terms sealed
@@ -17,7 +17,9 @@ pub use db_schema::*;
 pub mod db_schema {
     use super::v1;
     use cassis_core::network::NetworkId;
-    use cassis_wallet::stored::{StoredHtlc, StoredPayeeGatewayReceiveAuthorization};
+    use cassis_wallet::stored::{
+        StoredHtlc, StoredPayeeGatewayReceiveAuthorization, StoredPeerAddr,
+    };
 
     // Rows whose stored authorizations and HTLCs gained the variants of
     // new networks.
@@ -26,11 +28,15 @@ pub mod db_schema {
     fn handled_delegation_from_v1(
         old: v1::HandledDelegation,
     ) -> orangedb::Result<HandledDelegation> {
+        let server = old.authorization.preimage_server;
         Ok(HandledDelegation {
             authorization_id: HandledDelegationId(old.authorization_id.0),
             payee: old.payee,
             authorization: old.authorization.into(),
-            preimage_server_relay: old.preimage_server_relay,
+            preimage_server_addrs: vec![StoredPeerAddr {
+                id: server,
+                relay: old.preimage_server_relay,
+            }],
             registered_at: old.registered_at,
         })
     }
@@ -39,6 +45,8 @@ pub mod db_schema {
     fn payee_htlc_from_v1(old: v1::PayeeHtlc) -> orangedb::Result<PayeeHtlc> {
         Ok(PayeeHtlc {
             payment_hash: PayeeHtlcHash(old.payment_hash.0),
+            // Unknown: such HTLCs are left out of what payees are told.
+            payee: [0; 32],
             incoming_network: old.incoming_network,
             incoming: old.incoming.into(),
             claim_by: old.claim_by,
@@ -66,8 +74,8 @@ pub mod db_schema {
         #[index]
         pub payee: [u8; 32],
         pub authorization: StoredPayeeGatewayReceiveAuthorization,
-        /// Iroh relay the payee gave for reaching the preimage server.
-        pub preimage_server_relay: Option<String>,
+        /// Where the payee said its preimage servers are.
+        pub preimage_server_addrs: Vec<StoredPeerAddr>,
         pub registered_at: u64,
     }
 
@@ -90,6 +98,9 @@ pub mod db_schema {
         /// The payment hash.
         #[id([u8; 32])]
         pub payment_hash: PayeeHtlcHash,
+        /// The payee's iroh key.
+        #[index]
+        pub payee: [u8; 32],
         /// The payer's HTLC, to claim.
         #[fingerprint = "network_id"]
         pub incoming_network: NetworkId,

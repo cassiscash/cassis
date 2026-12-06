@@ -17,13 +17,28 @@
 //!
 //! **DISCARD** releases PREPARE reservations of an aborted attempt.
 //!
+//! A router may charge upfront fees (see
+//! [`RouteAnnouncement::upfront_always_outgoing_fee_msat`](crate::routing::RouteAnnouncement::upfront_always_outgoing_fee_msat)
+//! and
+//! [`upfront_failure_fee_msat`](crate::routing::RouteAnnouncement::upfront_failure_fee_msat))
+//! from credits the payer holds with it, for every hop it EXECUTEs
+//! and funds an outgoing HTLC for, whether the payment then succeeds or
+//! not (see [`FailReason::keeps_upfront_fee`]), less the failure fee
+//! ([`UpfrontTerms::failure_fee_msat`]) once the hop settles.
+//! PREPARE answers with the payer's credits ([`Prepared::upfront`]) and,
+//! when they fall short, with what adding to them takes: the payer pays
+//! the router an invoice it builds itself from an [`UpfrontMetadata`]
+//! and its hash. The payer may also have a hop's incoming HTLC carry
+//! more, [`Prepare::upfront_refueling_msat`], which the router adds to
+//! the credits once the hop settles.
+//!
 //! Every request is one JSON message on its own stream, answered by
 //! exactly one [`Response`]. EXECUTE and COMMIT may have to wait for
 //! their incoming HTLC to become final (a confirmation, say): they then
 //! answer [`Response::Pending`] and keep working, and the payer repeats
 //! the same request until it gets the outcome.
 
-use crate::network::{Htlc, HtlcDescriptor, InvoiceTarget, NetworkId};
+use crate::network::{HtlcDescriptor, InvoiceTarget, NetworkId};
 use crate::offline::{
     PayeeGatewayReceiveAuthorization, PayeeGatewayReceiveAuthorizationKind, PreimageIssuance,
     Signature, endpoint_public_key,
@@ -37,8 +52,22 @@ use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::fmt;
 
-/// Protocol identifier negotiated on every connection.
-pub const ALPN: &[u8] = b"cassis-hop/10";
+/// Protocol identifier of the payment requests (see [`Hop`]).
+pub const ALPN: &[u8] = b"cassis-hop/12";
+
+/// The payment requests between payers, routers and payees, on
+/// [`ALPN`].
+pub struct Hop;
+
+impl crate::transport::Service for Hop {
+    const ALPN: &'static [u8] = ALPN;
+    type Request = Request;
+    type Response = Response;
+
+    fn error(reason: String) -> Response {
+        Response::Error(reason)
+    }
+}
 
 /// Most bytes [`Metadata`] may hold.
 pub const MAX_METADATA_BYTES: usize = 128 * 1024;
@@ -96,9 +125,9 @@ impl<'de> Deserialize<'de> for Metadata {
 /// Domain of the message a payee signs an invoice with (see
 /// [`Invoice::sign_as_payee`]), so it cannot be mistaken for a
 /// signature over anything else.
-const PAYEE_SIGNATURE_DOMAIN: &str = "cassis/invoice/payee/v3";
+const PAYEE_SIGNATURE_DOMAIN: &str = "cassis/invoice/payee/v4";
 /// Same for a gateway (see [`Invoice::sign_as_gateway`]).
-const GATEWAY_SIGNATURE_DOMAIN: &str = "cassis/invoice/gateway/v3";
+const GATEWAY_SIGNATURE_DOMAIN: &str = "cassis/invoice/gateway/v4";
 
 /// A payment request: the payment terms every invoice carries, plus the
 /// [`InvoiceReceiver`] that issued it and carries its signatures.
@@ -137,7 +166,7 @@ pub enum InvoiceReceiver {
     Gateway(GatewayReceiver),
     /// Issued by a gateway alone while the payee is offline, under the
     /// payee's standing [`PayeeGatewayReceiveAuthorization`] and for a hash its
-    /// preimage server vouches for.
+    /// preimage servers vouch for.
     Delegated(DelegatedReceiver),
 }
 
@@ -178,11 +207,10 @@ pub struct DelegatedReceiver {
     pub gateway: PublicKey,
     /// By `gateway`, over everything but the signatures.
     pub gateway_signature: Option<Signature>,
-    /// Key of the preimage server that issued `payment_hash`.
-    pub preimage_server: PublicKey,
-    /// `preimage_server`'s word that it issued `payment_hash` under
+    /// The word of each of at least the authorization's threshold of
+    /// its preimage servers that their group issued `payment_hash` under
     /// `payee_authorization`.
-    pub preimage_server_issuance: PreimageIssuance,
+    pub preimage_issuances: Vec<PreimageIssuance>,
     /// The payee's leave for the gateway to issue this invoice, in
     /// place of a payee signature.
     pub payee_authorization: PayeeGatewayReceiveAuthorization,
@@ -340,8 +368,7 @@ impl Invoice {
         body: InvoiceBody,
         payee: PublicKey,
         secret: &[u8; 32],
-        preimage_server: PublicKey,
-        preimage_server_issuance: PreimageIssuance,
+        preimage_issuances: Vec<PreimageIssuance>,
         payee_authorization: PayeeGatewayReceiveAuthorization,
     ) -> Self {
         let gateway = endpoint_public_key(secret);
@@ -351,8 +378,7 @@ impl Invoice {
                 payee,
                 gateway,
                 gateway_signature: None,
-                preimage_server,
-                preimage_server_issuance,
+                preimage_issuances,
                 payee_authorization,
             }),
         };
@@ -422,9 +448,9 @@ impl Invoice {
     ///   payee too) and by the payee (over the gateway's signature).
     /// * [`InvoiceReceiver::Delegated`]: signed by the gateway; the
     ///   payee signed no invoice but a standing authorization naming
-    ///   this gateway and preimage server, whose terms the invoice
-    ///   meets, and the preimage server vouches for its hash, amount
-    ///   and metadata.
+    ///   this gateway and a preimage server group, whose terms the
+    ///   invoice meets, and enough servers of the group each vouch for
+    ///   its hash and amount.
     ///
     /// Decoding drops unknown fields, and the signatures cover every
     /// field of a version that knew them, so an invoice carrying fields
@@ -479,9 +505,6 @@ impl Invoice {
                 if authorization.gateway != receiver.gateway {
                     return Err("the payee's authorization names another gateway".into());
                 }
-                if authorization.preimage_server != receiver.preimage_server {
-                    return Err("the payee's authorization names another preimage server".into());
-                }
                 if !authorization.allows_amount(self.body.amount_msat) {
                     return Err("the payee did not authorize this amount".into());
                 }
@@ -495,16 +518,13 @@ impl Invoice {
                 {
                     return Err("invoice expires outside the payee's authorization".into());
                 }
-                let issuance = &receiver.preimage_server_issuance;
-                issuance.verify(&receiver.preimage_server, authorization)?;
                 // The metadata is for the gateway (or the payee): the
                 // payer only carries it back, unread.
-                if issuance.payment_hash != self.body.payment_hash
-                    || issuance.amount_msat != self.body.amount_msat
-                {
-                    return Err("the preimage server issued the hash for another payment".into());
-                }
-                Ok(())
+                authorization.check_issuances(
+                    &receiver.preimage_issuances,
+                    &self.body.payment_hash,
+                    self.body.amount_msat,
+                )
             }
         }
     }
@@ -549,15 +569,18 @@ impl Invoice {
     /// -- gateway and delegated:
     /// key     gateway
     /// -- delegated:
-    /// key     preimage server
+    /// u8      preimage threshold
+    /// count   preimage servers, each: key
     /// bytes32 payee authorization id
     /// sig     payee authorization signature
-    /// bytes32 issuance payment hash
-    /// u64     issuance amount msat
-    /// option  bytes32  issuance metadata hash
-    /// bytes32 issuance authorization id
-    /// bytes32 issuance nonce
-    /// sig     issuance signature
+    /// count   issuances, each:
+    ///   key     preimage server
+    ///   bytes32 authorization id
+    ///   bytes32 payment hash
+    ///   u64     amount msat
+    ///   option  bytes32  metadata hash
+    ///   option  bytes    server data
+    ///   sig     signature
     /// ```
     fn write_terms(&self, message: &mut SigningMessage) {
         let body = &self.body;
@@ -587,20 +610,32 @@ impl Invoice {
             }
             InvoiceReceiver::Delegated(receiver) => {
                 let authorization = &receiver.payee_authorization;
-                let issuance = &receiver.preimage_server_issuance;
                 message
                     .u8(2)
                     .key(&receiver.payee)
                     .key(&receiver.gateway)
-                    .key(&receiver.preimage_server)
+                    .u8(authorization.preimage_threshold)
+                    .count(authorization.preimage_servers.len());
+                for server in &authorization.preimage_servers {
+                    message.key(server);
+                }
+                message
                     .bytes32(&authorization.digest())
                     .raw(&authorization.signature.0)
-                    .bytes32(&issuance.payment_hash)
-                    .u64(issuance.amount_msat)
-                    .option(issuance.metadata_hash.as_ref(), SigningMessage::bytes32)
-                    .bytes32(&issuance.authorization)
-                    .bytes32(&issuance.nonce)
-                    .raw(&issuance.signature.0);
+                    .count(receiver.preimage_issuances.len());
+                for issuance in &receiver.preimage_issuances {
+                    message
+                        .key(&issuance.preimage_server)
+                        .bytes32(&issuance.authorization)
+                        .bytes32(&issuance.payment_hash)
+                        .u64(issuance.amount_msat)
+                        .option(issuance.metadata_hash.as_ref(), SigningMessage::bytes32)
+                        .option(
+                            issuance.server_data.as_ref().map(Metadata::as_bytes),
+                            SigningMessage::bytes,
+                        )
+                        .raw(&issuance.signature.0);
+                }
             }
         }
     }
@@ -637,8 +672,7 @@ impl Serialize for Invoice {
             payee_signature,
             gateway,
             gateway_signature,
-            preimage_server,
-            preimage_server_issuance,
+            preimage_issuances,
             payee_authorization,
         ) = match &self.receiver {
             InvoiceReceiver::Direct(receiver) => (
@@ -646,7 +680,6 @@ impl Serialize for Invoice {
                 &receiver.payee_signature,
                 None,
                 &None,
-                None,
                 None,
                 None,
             ),
@@ -657,19 +690,17 @@ impl Serialize for Invoice {
                 &receiver.gateway_signature,
                 None,
                 None,
-                None,
             ),
             InvoiceReceiver::Delegated(receiver) => (
                 &receiver.payee,
                 &None,
                 Some(&receiver.gateway),
                 &receiver.gateway_signature,
-                Some(&receiver.preimage_server),
-                Some(&receiver.preimage_server_issuance),
+                Some(&receiver.preimage_issuances),
                 Some(&receiver.payee_authorization),
             ),
         };
-        let mut invoice = serializer.serialize_struct("Invoice", 15)?;
+        let mut invoice = serializer.serialize_struct("Invoice", 14)?;
         invoice.serialize_field("payment_hash", &body.payment_hash)?;
         invoice.serialize_field("amount_msat", &body.amount_msat)?;
         invoice.serialize_field("expires_at", &body.expires_at)?;
@@ -682,12 +713,7 @@ impl Serialize for Invoice {
         optional_field(&mut invoice, "payee_signature", payee_signature)?;
         optional_field(&mut invoice, "gateway", &gateway)?;
         optional_field(&mut invoice, "gateway_signature", gateway_signature)?;
-        optional_field(&mut invoice, "preimage_server", &preimage_server)?;
-        optional_field(
-            &mut invoice,
-            "preimage_server_issuance",
-            &preimage_server_issuance,
-        )?;
+        optional_field(&mut invoice, "preimage_issuances", &preimage_issuances)?;
         optional_field(&mut invoice, "payee_authorization", &payee_authorization)?;
         invoice.end()
     }
@@ -710,8 +736,7 @@ impl<'de> Deserialize<'de> for Invoice {
             "payee_signature",
             "gateway",
             "gateway_signature",
-            "preimage_server",
-            "preimage_server_issuance",
+            "preimage_issuances",
             "payee_authorization",
         ];
 
@@ -737,8 +762,7 @@ impl<'de> Deserialize<'de> for Invoice {
                 let mut payee_signature = None;
                 let mut gateway: Option<PublicKey> = None;
                 let mut gateway_signature = None;
-                let mut preimage_server = None;
-                let mut preimage_server_issuance = None;
+                let mut preimage_issuances = None;
                 let mut payee_authorization = None;
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
@@ -754,10 +778,7 @@ impl<'de> Deserialize<'de> for Invoice {
                         "payee_signature" => payee_signature = map.next_value()?,
                         "gateway" => gateway = map.next_value()?,
                         "gateway_signature" => gateway_signature = map.next_value()?,
-                        "preimage_server" => preimage_server = map.next_value()?,
-                        "preimage_server_issuance" => {
-                            preimage_server_issuance = map.next_value()?
-                        }
+                        "preimage_issuances" => preimage_issuances = map.next_value()?,
                         "payee_authorization" => payee_authorization = map.next_value()?,
                         _ => {
                             map.next_value::<de::IgnoredAny>()?;
@@ -801,15 +822,13 @@ impl<'de> Deserialize<'de> for Invoice {
                             payee,
                             gateway,
                             gateway_signature,
-                            preimage_server: preimage_server
-                                .ok_or_else(|| invalid("invoice names no preimage server"))?,
-                            preimage_server_issuance: preimage_server_issuance.ok_or_else(
-                                || invalid("invoice carries no issuance of its payment hash"),
-                            )?,
+                            preimage_issuances: preimage_issuances.ok_or_else(|| {
+                                invalid("invoice carries no issuance of its payment hash")
+                            })?,
                             payee_authorization: authorization,
                         })
                     } else {
-                        if preimage_server.is_some() || preimage_server_issuance.is_some() {
+                        if preimage_issuances.is_some() {
                             return Err(invalid(
                                 "a payee-signed gateway invoice carries preimage server fields",
                             ));
@@ -823,8 +842,7 @@ impl<'de> Deserialize<'de> for Invoice {
                     }
                 } else {
                     if gateway_signature.is_some()
-                        || preimage_server.is_some()
-                        || preimage_server_issuance.is_some()
+                        || preimage_issuances.is_some()
                         || payee_authorization.is_some()
                     {
                         return Err(invalid(
@@ -850,7 +868,9 @@ impl<'de> Deserialize<'de> for Invoice {
 /// Ask a router to reserve a hop: receive `amount_msat` on
 /// `incoming_network` locked until `incoming_expiry`, forward
 /// `outgoing_amount_msat` on `outgoing_network` locked until
-/// `outgoing_expiry`.
+/// `outgoing_expiry`, and keep `upfront_refueling_msat` of what it
+/// receives for the payer's upfront credits. The router's conditional
+/// fees are `amount_msat` less both.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Prepare {
     pub payment_hash: Bytes32,
@@ -861,6 +881,138 @@ pub struct Prepare {
     pub outgoing_network: NetworkId,
     pub incoming_expiry: u64,
     pub outgoing_expiry: u64,
+    /// Part of `amount_msat`, in msat, that the router adds to the
+    /// payer's upfront credits once the hop settles, so only if the
+    /// whole payment completes. It is neither forwarded nor a fee.
+    #[serde(default)]
+    pub upfront_refueling_msat: u64,
+}
+
+/// A router's answer to a [`Prepare`] it accepts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Prepared {
+    /// What the hop's incoming HTLC must be locked to.
+    pub target: InvoiceTarget,
+    /// What EXECUTE charges from the payer's upfront credits, and how
+    /// they stand.
+    pub upfront: UpfrontTerms,
+}
+
+/// The upfront payment parameters of a hop, from its router's answer
+/// to a [`Prepare`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpfrontTerms {
+    /// What EXECUTE charges for the hop whatever comes of it, in msat,
+    /// at most the announced `upfront_always_outgoing_fee`.
+    pub always_outgoing_fee_msat: u64,
+    /// What EXECUTE charges on top, in msat, at most the announced
+    /// `upfront_failure_fee`: it pays for refunding the outgoing HTLC,
+    /// so it is given back to the credits as soon as the router learns
+    /// the preimage, since a hop that settles never refunds.
+    pub failure_fee_msat: u64,
+    /// The payer's credits with the router, in msat: what it bought,
+    /// less what the hops it EXECUTEd were charged. The PREPAREs still
+    /// waiting for their EXECUTE hold their upfront fee out of them
+    /// without changing this figure.
+    pub credits_msat: u64,
+    /// When the credits left over by the other PREPAREs' holds do not
+    /// cover [`UpfrontTerms::fee_msat`]: the hash to pay the router
+    /// under to add to them, with [`UpfrontTerms::payment_metadata`].
+    /// The hop is reserved anyway, but its EXECUTE fails unless the
+    /// credits cover it by then.
+    pub payment_hash: Option<Bytes32>,
+    /// An [`UpfrontMetadata`] without its amount, whose preimage hashes
+    /// to [`UpfrontTerms::payment_hash`].
+    pub payment_metadata: Option<Metadata>,
+}
+
+impl UpfrontTerms {
+    /// What EXECUTE charges from the credits: both fees.
+    pub fn fee_msat(&self) -> u64 {
+        self.always_outgoing_fee_msat
+            .saturating_add(self.failure_fee_msat)
+    }
+
+    /// What to pay the router to add `amount_msat` to the payer's
+    /// credits: the payment hash, and the metadata of the invoice the
+    /// payer builds for it.
+    pub fn payment(&self, amount_msat: u64) -> Result<(Bytes32, Metadata), String> {
+        let (Some(hash), Some(metadata)) = (self.payment_hash, &self.payment_metadata) else {
+            return Err("the router named no upfront payment".into());
+        };
+        let issued = UpfrontMetadata::decode(metadata.as_bytes())
+            .ok_or("the router's upfront payment metadata is not one")?;
+        Ok((
+            hash,
+            UpfrontMetadata {
+                amount_msat: Some(amount_msat),
+                ..issued
+            }
+            .encode(),
+        ))
+    }
+}
+
+/// Bytes the metadata of an upfront payment starts with.
+pub const UPFRONT_METADATA_MAGIC: &[u8; 16] = b"cassis/upfront/1";
+
+/// The metadata of an invoice paying a router to add to the payer's
+/// credits: [`UPFRONT_METADATA_MAGIC`], a random nonce, and the amount
+/// the payer chose, as a big-endian `u64`, which the router hands out
+/// without (see [`UpfrontTerms`]). The preimage is the SHA-256 of the magic,
+/// the nonce and a secret only the router holds, so the router needs
+/// no record of the hashes it hands out, and tells an upfront payment
+/// from any other by its metadata alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UpfrontMetadata {
+    pub nonce: Bytes32,
+    pub amount_msat: Option<u64>,
+}
+
+impl UpfrontMetadata {
+    /// A fresh nonce, without an amount yet.
+    pub fn random() -> Self {
+        Self {
+            nonce: Bytes32::random(),
+            amount_msat: None,
+        }
+    }
+
+    pub fn encode(&self) -> Metadata {
+        let mut bytes = UPFRONT_METADATA_MAGIC.to_vec();
+        bytes.extend_from_slice(&self.nonce.0);
+        if let Some(amount) = self.amount_msat {
+            bytes.extend_from_slice(&amount.to_be_bytes());
+        }
+        Metadata::new(bytes).expect("upfront metadata is short")
+    }
+
+    /// `None` when `bytes` are not upfront metadata.
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let rest = bytes.strip_prefix(UPFRONT_METADATA_MAGIC.as_slice())?;
+        let (nonce, amount) = rest.split_first_chunk::<32>()?;
+        let amount_msat = match amount.len() {
+            0 => None,
+            8 => Some(u64::from_be_bytes(amount.try_into().expect("8 bytes"))),
+            _ => return None,
+        };
+        Some(Self {
+            nonce: Bytes32(*nonce),
+            amount_msat,
+        })
+    }
+
+    /// The preimage of the payment, which only the holder of `secret`
+    /// can work out. The amount is not covered: the hash is handed out
+    /// before the payer chooses it.
+    pub fn preimage(&self, secret: &[u8; 32]) -> Bytes32 {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(UPFRONT_METADATA_MAGIC);
+        hasher.update(self.nonce.0);
+        hasher.update(secret);
+        Bytes32(hasher.finalize().into())
+    }
 }
 
 /// The incoming HTLC of a prepared hop is funded: verify it and fund
@@ -914,77 +1066,6 @@ pub struct Settle {
     pub preimage: Bytes32,
 }
 
-/// Gateway to preimage server: the HTLC it funded to the payee for
-/// an invoice it is paid for. Answered with the preimage once the HTLC
-/// checks out, [`Response::Pending`] while it is not final yet.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct PreimageRelease {
-    pub authorization: PayeeGatewayReceiveAuthorization,
-    /// The preimage server's opaque metadata for the hash, as carried
-    /// in the invoice.
-    pub preimage_metadata: Metadata,
-    /// The invoice's metadata, which the issuance commits to; logged
-    /// for the payee.
-    pub metadata: Option<Metadata>,
-    pub network: NetworkId,
-    pub htlc: Htlc,
-}
-
-/// Payee to gateway: issue an invoice for the hash the preimage server
-/// issued it under `authorization`, which the payee then signs too.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct GatewayInvoiceRequest {
-    /// A [`PayeeGatewayReceiveAuthorizationKind::Single`] authorization.
-    pub authorization: PayeeGatewayReceiveAuthorization,
-    /// Hint for reaching the authorization's preimage server.
-    pub preimage_server_relay: Option<String>,
-    pub issuance: PreimageIssuance,
-    pub expires_at: u64,
-    pub description: Option<String>,
-    pub metadata: Option<Metadata>,
-}
-
-/// Anyone to gateway: an invoice paying `payee`, issued under one of
-/// its standing authorizations.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct GatewayInvoiceFor {
-    pub payee: PublicKey,
-    pub amount_msat: u64,
-    /// The gateway's default, capped by the authorization, when absent.
-    pub expires_at: Option<u64>,
-    /// Unless the payee's authorization pins a description: then the
-    /// invoice says that, and this asks for it or names none.
-    pub description: Option<String>,
-    pub metadata: Option<Metadata>,
-}
-
-/// What the preimage server logged for one of the payee's invoices.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum ReceivedPayment {
-    /// An HTLC a gateway funded to the payee and the server verified
-    /// before releasing its preimage: still to be claimed by the payee
-    /// with `preimage`. `descriptor` is the network-specific part
-    /// (its target, cashu proofs, a lockup output, ...).
-    Received {
-        payment_hash: Bytes32,
-        network: NetworkId,
-        amount_msat: u64,
-        expiry: u64,
-        descriptor: HtlcDescriptor,
-        preimage: Bytes32,
-        /// The paid invoice's metadata.
-        metadata: Option<Metadata>,
-        at: u64,
-    },
-    /// A payment the server refused or could not verify. Servers may
-    /// not log these.
-    Failed {
-        payment_hash: Bytes32,
-        reason: String,
-        at: u64,
-    },
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Request {
     Prepare(Prepare),
@@ -993,28 +1074,6 @@ pub enum Request {
     Discard(Discard),
     Commit(Commit),
     Settle(Settle),
-    /// Payee (single authorization) or gateway (standing) to preimage
-    /// server: a payment hash for an invoice of `amount_msat` carrying
-    /// `metadata`.
-    PreimageIssue {
-        authorization: PayeeGatewayReceiveAuthorization,
-        amount_msat: u64,
-        metadata: Option<Metadata>,
-    },
-    PreimageRelease(PreimageRelease),
-    /// Payee to preimage server: what it logged since unix time `since`.
-    PreimagePayments {
-        since: u64,
-    },
-    GatewayInvoice(GatewayInvoiceRequest),
-    /// Payee to gateway: let it issue invoices under this standing
-    /// authorization. The relay is a hint for reaching the preimage
-    /// server, which the signed authorization names by key only.
-    GatewayAuthorize {
-        authorization: PayeeGatewayReceiveAuthorization,
-        preimage_server_relay: Option<String>,
-    },
-    GatewayInvoiceFor(GatewayInvoiceFor),
 }
 
 /// Why a hop failed to forward a payment.
@@ -1069,13 +1128,30 @@ impl std::fmt::Display for FailReason {
     }
 }
 
+impl FailReason {
+    /// Whether the router may have funded the outgoing HTLC, and so
+    /// keeps the hop's upfront fee. A hop failing before it funds one
+    /// gives the fee back to the payer's credits.
+    pub fn keeps_upfront_fee(&self) -> bool {
+        match self {
+            Self::NetworkUnavailable
+            | Self::IncomingRejected
+            | Self::ExpiredWhileVerifying
+            | Self::InvalidOutgoingTarget
+            | Self::JournalingFailed
+            | Self::OutgoingFundingRefused(_) => false,
+            Self::InterruptedWhileFunding | Self::PreimageNotReceived | Self::ClaimFailed => true,
+        }
+    }
+}
+
 // One per request, so the size of its largest variant does not matter.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Response {
-    /// Target to lock the hop's incoming HTLC to, or why the hop
-    /// refuses.
-    Prepared(Result<InvoiceTarget, String>),
+    /// Target to lock the hop's incoming HTLC to, with the payer's
+    /// upfront credits, or why the hop refuses.
+    Prepared(Result<Prepared, String>),
     /// The payee expects the announced HTLC, or why it refuses.
     PayeePrepared(Result<(), String>),
     /// Descriptor of the hop's freshly funded outgoing HTLC.
@@ -1090,18 +1166,38 @@ pub enum Response {
     /// EXECUTE's hop is over without having forwarded the payment.
     HopFailed(FailReason),
     Error(String),
-    PreimageIssued(Result<PreimageIssuance, String>),
-    PreimageReleased(Result<Bytes32, String>),
-    PreimagePayments(Result<Vec<ReceivedPayment>, String>),
-    /// An invoice the gateway issued and signed, or why it refuses.
-    GatewayInvoice(Result<Invoice, String>),
-    GatewayAuthorized(Result<(), String>),
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::offline::{GatewayMetadata, GatewayTerms};
+
+    #[test]
+    fn upfront_metadata_round_trips_with_and_without_its_amount() {
+        let issued = UpfrontMetadata::random();
+        let encoded = issued.encode();
+        assert_eq!(UpfrontMetadata::decode(encoded.as_bytes()), Some(issued));
+        let terms = UpfrontTerms {
+            always_outgoing_fee_msat: 800,
+            failure_fee_msat: 200,
+            credits_msat: 0,
+            payment_hash: Some(issued.preimage(&[9; 32]).sha256()),
+            payment_metadata: Some(encoded),
+        };
+        assert_eq!(terms.fee_msat(), 1_000);
+        let (hash, paid) = terms.payment(20_000).unwrap();
+        let paid = UpfrontMetadata::decode(paid.as_bytes()).unwrap();
+        assert_eq!(paid.amount_msat, Some(20_000));
+        // The amount does not change the preimage.
+        assert_eq!(paid.preimage(&[9; 32]).sha256(), hash);
+        assert_ne!(paid.preimage(&[8; 32]).sha256(), hash);
+        assert_eq!(UpfrontMetadata::decode(b"order 42"), None);
+        assert_eq!(
+            UpfrontMetadata::decode(&paid.encode().as_bytes()[..50]),
+            None
+        );
+    }
 
     #[test]
     fn requests_round_trip_through_json() {
@@ -1245,7 +1341,8 @@ mod tests {
             &PAYEE,
             kind,
             endpoint_public_key(&GATEWAY),
-            endpoint_public_key(&PREIMAGE_SERVER),
+            1,
+            vec![endpoint_public_key(&PREIMAGE_SERVER)],
             None,
             1000,
             5000,
@@ -1264,11 +1361,12 @@ mod tests {
 
     fn issuance(authorization: &PayeeGatewayReceiveAuthorization) -> PreimageIssuance {
         let mut issuance = PreimageIssuance {
+            preimage_server: endpoint_public_key(&PREIMAGE_SERVER),
+            authorization: authorization.id().unwrap(),
             payment_hash: Bytes32([1; 32]),
             amount_msat: 1000,
             metadata_hash: Some(Metadata::new(b"order 42".to_vec()).unwrap().hash()),
-            authorization: authorization.id().unwrap(),
-            nonce: Bytes32([0; 32]),
+            server_data: Some(Metadata::new(vec![0; 32]).unwrap()),
             signature: Signature([0; 64]),
         };
         issuance.sign(&PREIMAGE_SERVER);
@@ -1302,15 +1400,14 @@ mod tests {
 
     fn delegated_with(authorization: PayeeGatewayReceiveAuthorization) -> Invoice {
         let mut body = body();
-        let preimage_issuance = issuance(&authorization);
         let carried = GatewayMetadata::sign(
             &GATEWAY,
-            preimage_issuance.to_metadata().unwrap(),
+            vec![issuance(&authorization)],
             GatewayTerms {
                 payment_hash: body.payment_hash,
                 amount_msat: body.amount_msat,
                 authorization: authorization.clone(),
-                preimage_server_relay: None,
+                preimage_server_addrs: Vec::new(),
                 expires_at: body.expires_at,
                 payee_metadata: body.metadata.take(),
             },
@@ -1321,8 +1418,7 @@ mod tests {
             body,
             authorization.payee,
             &GATEWAY,
-            authorization.preimage_server,
-            issuance(&authorization),
+            vec![issuance(&authorization)],
             authorization,
         )
     }
@@ -1460,8 +1556,7 @@ mod tests {
             .open(&GATEWAY, &relabeled.body.payment_hash)
             .unwrap();
         terms.payee_metadata = Some(Metadata::new(b"order 43".to_vec()).unwrap());
-        let carried =
-            GatewayMetadata::sign(&GATEWAY, carried.preimage_metadata.clone(), terms).unwrap();
+        let carried = GatewayMetadata::sign(&GATEWAY, carried.issuances.clone(), terms).unwrap();
         relabeled.body.metadata = Some(carried.to_metadata().unwrap());
         relabeled.sign_as_gateway(&GATEWAY).unwrap();
         relabeled.verify().unwrap();
@@ -1478,7 +1573,7 @@ mod tests {
         let single = authorization(PayeeGatewayReceiveAuthorizationKind::Single);
         let mut unauthorized = invoice.clone();
         if let InvoiceReceiver::Delegated(receiver) = &mut unauthorized.receiver {
-            receiver.preimage_server_issuance = issuance(&single);
+            receiver.preimage_issuances = vec![issuance(&single)];
             receiver.payee_authorization = single;
         }
         unauthorized.sign_as_gateway(&GATEWAY).unwrap();

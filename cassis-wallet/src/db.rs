@@ -1,19 +1,25 @@
 //! `<home>/wallet.redb`: what a wallet keeps of its payments.
 //!
 //! * [`Invoice`]s it issued, direct or delegated to a gateway and a
-//!   preimage server, until settled or expired.
+//!   preimage server group, until settled or expired.
 //! * [`Transaction`]s: money that moved in or out, by payment hash.
 //! * [`PendingPayment`]s: HTLCs it funded that are neither claimed nor
 //!   refunded yet.
 //! * [`FullDelegation`]s: the gateways it lets issue invoices in its
-//!   name, whose preimage servers it asks for payments to claim.
+//!   name, whose preimage servers it asks for payments to claim, with
+//!   the links to configure them.
+//! * [`RouterAssessment`]s: how each router it paid through behaved,
+//!   the upfront credits it expects to hold there, and whether it is
+//!   blacklisted.
 
 pub use db_schema::*;
 
 #[orangedb::schema]
 pub mod db_schema {
     use super::v1;
-    use crate::stored::{StoredHtlc, StoredInvoiceNetwork, StoredPayeeGatewayReceiveAuthorization};
+    use crate::stored::{
+        StoredHtlc, StoredInvoiceNetwork, StoredPayeeGatewayReceiveAuthorization, StoredPeerAddr,
+    };
 
     // Rows whose stored HTLCs, targets or authorizations gained the
     // variants of new networks. `Transaction` did not change.
@@ -31,8 +37,10 @@ pub mod db_schema {
             delegation: old.delegation.map(|delegation| Delegation {
                 gateway: delegation.gateway,
                 gateway_relay: delegation.gateway_relay,
-                preimage_server: delegation.preimage_server,
-                preimage_server_relay: delegation.preimage_server_relay,
+                preimage_servers: vec![StoredPeerAddr {
+                    id: delegation.preimage_server,
+                    relay: delegation.preimage_server_relay,
+                }],
                 authorization: delegation.authorization.into(),
             }),
             state: match old.state {
@@ -61,9 +69,12 @@ pub mod db_schema {
             authorization_id: FullDelegationId(old.authorization_id.0),
             gateway: old.gateway,
             gateway_relay: old.gateway_relay,
-            preimage_server: old.preimage_server,
-            preimage_server_relay: old.preimage_server_relay,
+            preimage_servers: vec![StoredPeerAddr {
+                id: old.preimage_server,
+                relay: old.preimage_server_relay,
+            }],
             authorization: old.authorization.into(),
+            links: Vec::new(),
             created_at: old.created_at,
         })
     }
@@ -79,24 +90,23 @@ pub mod db_schema {
     }
 
     /// The gateway an invoice is paid to in this wallet's place, and the
-    /// preimage server that holds its preimage and logs the HTLC the
-    /// gateway pays this wallet on with.
+    /// preimage server group that holds its preimage and logs the HTLC
+    /// the gateway pays this wallet on with.
     #[embed]
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct Delegation {
         /// Iroh key.
         pub gateway: [u8; 32],
         pub gateway_relay: Option<String>,
-        /// Iroh key.
-        pub preimage_server: [u8; 32],
-        pub preimage_server_relay: Option<String>,
+        /// Every server of the group, in the authorization's order.
+        pub preimage_servers: Vec<StoredPeerAddr>,
         pub authorization: StoredPayeeGatewayReceiveAuthorization,
     }
 
     /// An invoice this wallet issued.
     #[entity]
     #[derive(Clone, Debug, PartialEq)]
-    #[index(to_check_on_preimage_server: [u8; 32] = |r| r.to_check_on_preimage_server())]
+    #[index(to_check_on_preimage_servers: u8 = |r| r.to_check_on_preimage_servers().then_some(1))]
     #[index(waiting_until: u64 = |r| (r.state == InvoiceState::Waiting).then(|| r.expires_after()))]
     pub struct Invoice {
         #[id([u8; 32])]
@@ -107,7 +117,7 @@ pub mod db_schema {
         pub description: Option<String>,
         pub metadata: Option<Vec<u8>>,
         /// Known for a direct invoice; a delegated one's is with its
-        /// preimage server.
+        /// preimage servers.
         pub preimage: Option<[u8; 32]>,
         pub delegation: Option<Delegation>,
         pub state: InvoiceState,
@@ -116,11 +126,10 @@ pub mod db_schema {
     }
 
     impl Invoice {
-        /// The preimage server to ask for this invoice's payment: that
-        /// of a delegated invoice still waiting for it.
-        pub fn to_check_on_preimage_server(&self) -> Option<[u8; 32]> {
-            let delegation = self.delegation.as_ref()?;
-            (self.state == InvoiceState::Waiting).then_some(delegation.preimage_server)
+        /// Whether to ask this invoice's preimage servers for its
+        /// payment: a delegated invoice still waiting for it.
+        pub fn to_check_on_preimage_servers(&self) -> bool {
+            self.delegation.is_some() && self.state == InvoiceState::Waiting
         }
 
         /// When a waiting invoice expires: at its expiry, or for a
@@ -185,9 +194,35 @@ pub mod db_schema {
         pub created_at: u64,
     }
 
+    /// What a [`DelegationLink`] configures.
+    #[embed]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum DelegationLinkKind {
+        /// The gateway, as the app that picked it handed it over.
+        Gateway,
+        /// The preimage server group, as the app that picked it handed
+        /// it over.
+        PreimageServers,
+        /// The gateway's own management link for this wallet, from its
+        /// answer to the authorization.
+        Management,
+    }
+
+    /// A link to configure a party of a delegation further: an `http:`
+    /// or `https:` URL, carrying its own authorization token, for the
+    /// user to open, or a `cop:` or `hyperb:` one the wallet opens.
+    /// Whoever holds it may change the party's settings, never where the
+    /// payments go.
+    #[embed]
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct DelegationLink {
+        pub kind: DelegationLinkKind,
+        pub url: String,
+    }
+
     /// A gateway this wallet lets issue invoices in its name while it is
-    /// offline, under a standing authorization. The preimage server of
-    /// every one is asked for new payments to claim.
+    /// offline, under a standing authorization. The preimage servers of
+    /// every one are asked for new payments to claim.
     #[entity]
     #[derive(Clone, Debug, PartialEq)]
     pub struct FullDelegation {
@@ -197,12 +232,109 @@ pub mod db_schema {
         /// Iroh key.
         pub gateway: [u8; 32],
         pub gateway_relay: Option<String>,
-        /// Iroh key.
-        #[index]
-        pub preimage_server: [u8; 32],
-        pub preimage_server_relay: Option<String>,
+        /// Every server of the group, in the authorization's order.
+        pub preimage_servers: Vec<StoredPeerAddr>,
         pub authorization: StoredPayeeGatewayReceiveAuthorization,
+        /// Where to configure the gateway and the preimage servers.
+        pub links: Vec<DelegationLink>,
         pub created_at: u64,
+    }
+
+    /// One hop a router was asked for, as this wallet saw it.
+    #[embed]
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct RoutedPayment {
+        pub payment_hash: [u8; 32],
+        /// What the router was to receive, and to forward.
+        pub amount_msat: u64,
+        pub outgoing_amount_msat: u64,
+        pub incoming_network: String,
+        pub outgoing_network: String,
+        /// Why it failed; `None` for a success.
+        pub error: Option<String>,
+        pub at: u64,
+    }
+
+    /// Credits this wallet bought from a router.
+    #[embed]
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct UpfrontPaymentRecord {
+        pub payment_hash: [u8; 32],
+        pub amount_msat: u64,
+        /// Where it was paid from.
+        pub network: String,
+        pub at: u64,
+    }
+
+    /// The credits this wallet expects to hold with a router under one
+    /// of its endpoint keys: routers keep them by the key that PREPAREs.
+    #[embed]
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct UpfrontAccount {
+        /// Iroh key.
+        pub payer: [u8; 32],
+        pub expected_msat: u64,
+    }
+
+    /// The refund part of an upfront fee a router owes back to the
+    /// credits under `payer`: a hop through it settled.
+    #[embed]
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct OwedRefund {
+        /// Iroh key.
+        pub payer: [u8; 32],
+        pub amount_msat: u64,
+        /// When the payment succeeded.
+        pub at: u64,
+    }
+
+    /// A time the router reported other credits than expected, within
+    /// one upfront fee, and the wallet took its word for it.
+    #[embed]
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct BalanceTweak {
+        /// Iroh key.
+        pub payer: [u8; 32],
+        pub expected_msat: u64,
+        pub reported_msat: u64,
+        /// [`RouterAssessment::executed_attempts`] at the time.
+        pub executed_attempts: u64,
+        pub at: u64,
+    }
+
+    /// A time the wallet stopped routing through the router.
+    #[embed]
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Blacklisting {
+        pub reason: String,
+        pub at: u64,
+        pub until: u64,
+    }
+
+    /// How a router this wallet paid through behaved, by its node key.
+    /// Every list keeps the last 20 events, oldest first.
+    #[entity]
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct RouterAssessment {
+        /// Node key (x-only), as it announces its routes.
+        #[id([u8; 32])]
+        pub router: RouterKey,
+        pub successes: Vec<RoutedPayment>,
+        /// It refused PREPARE, or did not answer it.
+        pub prepare_failures: Vec<RoutedPayment>,
+        /// It failed to forward once EXECUTEd.
+        pub execute_failures: Vec<RoutedPayment>,
+        pub upfront_payments: Vec<UpfrontPaymentRecord>,
+        pub accounts: Vec<UpfrontAccount>,
+        /// All of them, oldest first, until the credits reported show
+        /// them.
+        pub owed_refunds: Vec<OwedRefund>,
+        pub balance_tweaks: Vec<BalanceTweak>,
+        /// Left out of routes until then.
+        pub blacklisted_until: Option<u64>,
+        pub blacklistings: Vec<Blacklisting>,
+        /// Attempts that EXECUTEd the router, ever.
+        pub executed_attempts: u64,
     }
 }
 

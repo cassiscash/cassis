@@ -508,8 +508,8 @@ fn authorization_row(record: &HandledDelegation, now: u64) -> Option<Node> {
                     .text(authorization.payee.to_string()),
             )
             .child(text(el("server")).variant("caption").text(format!(
-                "preimage server {} · final timeout {} · registered {}",
-                authorization.preimage_server,
+                "preimage servers {} · final timeout {} · registered {}",
+                preimage_group(authorization),
                 span(authorization.min_final_timeout_secs),
                 ago(now, record.registered_at)
             )))
@@ -528,4 +528,22 @@ fn authorization_row(record: &HandledDelegation, now: u64) -> Option<Node> {
                 .variant("failure"),
             ),
     )
+}
+
+/// `authorization`'s preimage servers, and how many must attest a hash
+/// when they are several.
+fn preimage_group(authorization: &PayeeGatewayReceiveAuthorization) -> String {
+    let servers = authorization
+        .preimage_servers
+        .iter()
+        .map(|server| server.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    match authorization.preimage_servers.len() {
+        1 => servers,
+        count => format!(
+            "{servers} ({} of {count})",
+            authorization.preimage_threshold
+        ),
+    }
 }

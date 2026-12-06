@@ -5,6 +5,11 @@
 //! ```toml
 //! mnemonic = "twelve words ..."    # the node's identity keys derive from it
 //!
+//! [payer]                          # hops left out of the routes paid over
+//! max_fee_ppm = 20000              # proportional fee above 2%
+//! max_fixed_fee_multiple = 3       # base fee + 1.2 * upfront fee above 3 times
+//!                                  # the hop's default fixed fees
+//!
 //! [networks."cashu::mint.example"]
 //! mnemonic = "twelve words ..."    # wallet on this network, 12 or 24 words
 //!
@@ -35,6 +40,7 @@
 
 use cassis_core::NetworkId;
 use cassis_core::keys::{Mnemonic, NodeKeys, generate_mnemonic, parse_wallet_mnemonic};
+use cassis_core::routing::HopLimits;
 use cassis_networks::NetworkSettings;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -50,6 +56,33 @@ pub struct WalletConfig {
     pub mnemonic: String,
     #[serde(default)]
     pub networks: BTreeMap<String, NetworkConfig>,
+    #[serde(default)]
+    pub payer: PayerConfig,
+}
+
+/// Which hops the wallet leaves out of the routes it pays over, for
+/// charging too much (see [`HopLimits`]).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PayerConfig {
+    /// Highest proportional fee, in ppm.
+    pub max_fee_ppm: Option<u64>,
+    /// Highest base fee plus 1.2 times the upfront fee, as a multiple
+    /// of the hop's default fixed fees
+    /// ([`cassis_core::routing::default_fixed_fee_msat`]).
+    pub max_fixed_fee_multiple: Option<u64>,
+}
+
+impl PayerConfig {
+    pub fn hop_limits(&self) -> HopLimits {
+        let defaults = HopLimits::default();
+        HopLimits {
+            max_fee_ppm: self.max_fee_ppm.unwrap_or(defaults.max_fee_ppm),
+            max_fixed_fee_multiple: self
+                .max_fixed_fee_multiple
+                .unwrap_or(defaults.max_fixed_fee_multiple),
+        }
+    }
 }
 
 /// How to open one network.
@@ -310,6 +343,12 @@ fn template(mnemonic: &str) -> String {
 # network has a mnemonic of its own below. Back this file up: it controls
 # the wallet's funds.
 mnemonic = "{mnemonic}"
+
+# Hops left out of the routes paid over, for charging more than this:
+# [payer]
+# max_fee_ppm = 20000              # 2%
+# max_fixed_fee_multiple = 3       # base fee + 1.2 * upfront fee, against the
+#                                  # default base fee of the hop's outgoing network
 
 # One table per network, with the 12 or 24 words its wallet is restored
 # from, e.g.:

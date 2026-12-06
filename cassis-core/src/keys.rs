@@ -85,6 +85,12 @@ impl NodeKeys {
         hmac(&self.seed, b"cassis/preimage-server", None)
     }
 
+    /// Secret a router derives the preimages of upfront payments with
+    /// (see [`crate::protocol::UpfrontMetadata::preimage`]).
+    pub fn upfront_secret(&self) -> [u8; 32] {
+        hmac(&self.seed, b"cassis/upfront", None)
+    }
+
     /// Signing key of this node on `network`.
     pub fn network_secret(&self, network: &NetworkId) -> [u8; 32] {
         scalar(&self.seed, format!("cassis/network/{network}").as_bytes())

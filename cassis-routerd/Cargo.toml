@@ -18,6 +18,7 @@ spark-lightning = ["cassis-networks/spark-lightning", "cassis-wallet/spark-light
 starknet-wbtc = ["cassis-networks/starknet-wbtc", "cassis-wallet/starknet-wbtc", "hyperb-cassis-wallet/starknet-wbtc"]
 
 [dependencies]
+async-trait = { workspace = true }
 cassis-admin = { workspace = true }
 cassis-core = { workspace = true, features = ["node"] }
 cassis-networks = { workspace = true }
@@ -39,4 +40,3 @@ toml_edit = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
-async-trait = { workspace = true }

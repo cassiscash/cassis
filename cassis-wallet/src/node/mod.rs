@@ -3,6 +3,9 @@
 //!
 //! * **Payer** ([`Node::pay`]): finds a route, PREPAREs every hop, funds
 //!   the first HTLC, EXECUTEs the hops in order and COMMITs to the payee.
+//!   It keeps an assessment of every router it pays through
+//!   ([`RouterAssessment`](crate::db::RouterAssessment)), and buys the
+//!   upfront credits routers charge their upfront fees from.
 //! * **Payee**: on PREPARE checks it still expects the payment, on
 //!   COMMIT verifies the final HTLC and claims it.
 //!
@@ -16,6 +19,7 @@
 //! [`Transaction`](crate::db::Transaction) once the payee claims it, a
 //! refund once it expires.
 
+mod assessment;
 mod offline;
 mod payee;
 mod payer;
@@ -27,7 +31,8 @@ use crate::db::Db;
 use cassis_core::keys::NodeKeys;
 use cassis_core::network::{HtlcFunder, HtlcReceiver, Network, NetworkId};
 use cassis_core::protocol::{Request, Response};
-use cassis_core::transport::{Handler, PeerAddr, Transport};
+use cassis_core::routing::HopLimits;
+use cassis_core::transport::{Handler, PeerAddr, Services, Transport};
 use cassis_core::{Bytes32, XOnlyPubKey};
 use iroh_base::PublicKey;
 use std::collections::{HashMap, HashSet};
@@ -36,8 +41,9 @@ use std::time::Duration;
 use tracing::{Instrument, Span};
 
 pub use offline::{
-    OfflineEndpoints, RedeemReport, authorize_gateway, create_gateway_invoice,
-    redeem_offline_payments,
+    AuthorizedGateway, ConfigLink, ConfigLinkKind, DelegationRequest, FixedProviders,
+    GatewayChoice, OfflineEndpoints, OfflineProviders, PreimageChoice, RedeemReport,
+    authorize_gateway, create_gateway_invoice, redeem_offline_payments, revoke_delegation,
 };
 pub use payee::{build_invoice, create_invoice};
 pub use payer::{
@@ -91,6 +97,8 @@ struct Inner {
     receivers: RwLock<HashMap<NetworkId, Arc<dyn HtlcReceiver>>>,
     /// Answers PREPARE and COMMIT for invoices the node has no record of.
     releaser: RwLock<Option<Arc<dyn PreimageReleaser>>>,
+    /// Hops left out of the routes this node pays over.
+    hop_limits: RwLock<HopLimits>,
     /// Answers PREPARE, EXECUTE, DISCARD and SETTLE, when routing.
     router: RwLock<Option<Handler>>,
     /// Keys of records some task is currently acting on; others skip
@@ -131,6 +139,7 @@ impl Node {
             funders: Default::default(),
             receivers: Default::default(),
             releaser: RwLock::new(None),
+            hop_limits: RwLock::new(HopLimits::default()),
             router: RwLock::new(None),
             busy: Default::default(),
             commits: Default::default(),
@@ -144,7 +153,7 @@ impl Node {
                 Box::pin(async move { node.handle(request, peer).await })
             });
             let transport = node.0.transport.clone();
-            node.spawn(async move { transport.serve(handler).await });
+            node.spawn(async move { transport.serve(Services::hop(handler)).await });
             node.spawn(node.clone().settle_loop(settle_interval));
         }
         Ok(node)
@@ -296,6 +305,17 @@ impl Node {
         *self.0.releaser.write().unwrap_or_else(|e| e.into_inner()) = Some(releaser);
     }
 
+    /// Leave the hops that charge more than `limits` allow out of the
+    /// routes this node pays over, instead of the
+    /// [`HopLimits::default`].
+    pub fn set_hop_limits(&self, limits: HopLimits) {
+        *self.0.hop_limits.write().unwrap_or_else(|e| e.into_inner()) = limits;
+    }
+
+    pub fn hop_limits(&self) -> HopLimits {
+        *self.0.hop_limits.read().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn preimage_releaser(&self) -> Option<Arc<dyn PreimageReleaser>> {
         self.0
             .releaser
@@ -352,7 +372,7 @@ impl Node {
             Request::PreparePayee(prepare) => {
                 Response::PayeePrepared(self.prepare_payee(prepare).await)
             }
-            Request::Commit(commit) => self.commit(commit).await,
+            Request::Commit(commit) => self.commit(commit, peer).await,
             Request::Prepare(_)
             | Request::Execute(_)
             | Request::Discard(_)
@@ -368,14 +388,6 @@ impl Node {
                     None => Response::Error("this node does not route".into()),
                 }
             }
-            Request::PreimageIssue { .. }
-            | Request::PreimageRelease(_)
-            | Request::PreimagePayments { .. } => {
-                Response::Error("this node is not a preimage server".into())
-            }
-            Request::GatewayInvoice(_)
-            | Request::GatewayAuthorize { .. }
-            | Request::GatewayInvoiceFor(_) => Response::Error("this node is not a gateway".into()),
         }
     }
 

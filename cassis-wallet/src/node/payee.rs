@@ -12,6 +12,7 @@ use cassis_core::protocol::{
     Commit, Invoice, InvoiceBody, InvoiceNetwork, Metadata, PreparePayee, Response,
 };
 use cassis_core::{Bytes32, unix_now};
+use iroh_base::PublicKey;
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::{info, warn};
@@ -293,7 +294,7 @@ impl Node {
     /// Start claiming the HTLC of `commit`, or report on a claim
     /// already started: [`Response::Committed`] once claimed,
     /// [`Response::Pending`] while the HTLC is not final yet.
-    pub(super) async fn commit(&self, commit: Commit) -> Response {
+    pub(super) async fn commit(&self, commit: Commit, peer: PublicKey) -> Response {
         let hash = commit.payment_hash;
         let start = {
             let mut commits = self.0.commits.lock().unwrap_or_else(|e| e.into_inner());
@@ -307,7 +308,7 @@ impl Node {
             }
         };
         if start {
-            self.spawn(self.clone().claim(commit));
+            self.spawn(self.clone().claim(commit, peer));
         }
         // Answer right away when claiming is quick.
         let deadline = tokio::time::Instant::now() + INLINE_WAIT;
@@ -340,9 +341,9 @@ impl Node {
 
     /// Verify the HTLC of `commit`, waiting while it is not final yet,
     /// and claim it.
-    async fn claim(self, commit: Commit) {
+    async fn claim(self, commit: Commit, peer: PublicKey) {
         let hash = commit.payment_hash;
-        let outcome = self.try_claim(commit).await;
+        let outcome = self.try_claim(commit, peer).await;
         let mut commits = self.0.commits.lock().unwrap_or_else(|e| e.into_inner());
         match outcome {
             Ok(()) => {
@@ -355,13 +356,13 @@ impl Node {
         }
     }
 
-    async fn try_claim(&self, commit: Commit) -> Result<(), String> {
+    async fn try_claim(&self, commit: Commit, peer: PublicKey) -> Result<(), String> {
         let key = commit.payment_hash.to_string();
         let _busy = self
             .busy(format!("invoice:{key}"))
             .ok_or("this invoice is already being claimed")?;
         let Some(record) = self.recorded_invoice(&commit.payment_hash)? else {
-            return self.try_claim_released(commit).await;
+            return self.try_claim_released(commit, peer).await;
         };
         if record.state == InvoiceState::Settled {
             return Ok(());
@@ -400,7 +401,7 @@ impl Node {
 
     /// Claim the HTLC of `commit` for a hash without a stored invoice,
     /// with what the releaser hands over, and record the payment.
-    async fn try_claim_released(&self, commit: Commit) -> Result<(), String> {
+    async fn try_claim_released(&self, commit: Commit, peer: PublicKey) -> Result<(), String> {
         let releaser = self.preimage_releaser().ok_or("unknown invoice")?;
         if self.received_preimage(&commit.payment_hash).is_some() {
             return Ok(());
@@ -427,7 +428,7 @@ impl Node {
             payment_hash: commit.payment_hash,
             amount_msat: released.amount_msat,
             expiry: commit.expiry,
-            descriptor: commit.descriptor,
+            descriptor: commit.descriptor.clone(),
         };
         verify_incoming(network.as_ref(), &htlc, claim_by, "COMMIT")
             .await
@@ -442,6 +443,7 @@ impl Node {
             .claim_incoming(&htlc, released.preimage)
             .await
             .map_err(|e| format!("claim failed: {e}"))?;
+        releaser.claimed(&commit, &peer, &released).await;
         self.db()
             .write(|tx| {
                 tx.transactions().insert(&Transaction {

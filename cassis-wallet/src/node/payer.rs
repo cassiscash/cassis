@@ -1,16 +1,23 @@
-//! Payer role: route, PREPARE, fund, EXECUTE, COMMIT.
+//! Payer role: route, PREPARE, buy upfront credits, fund, EXECUTE,
+//! COMMIT.
 
+use super::assessment::{BASE_PREPAYMENT_MULTIPLE, Reconciled, upfront_payment_msat};
 use super::{Node, db_error};
-use crate::db::{Direction, PendingPayment, PendingPaymentHash, Transaction, TransactionHash};
-use cassis_core::network::{Htlc, HtlcRequest, NetworkId};
+use crate::db::{
+    Direction, PendingPayment, PendingPaymentHash, RoutedPayment, RouterAssessment, RouterKey,
+    Transaction, TransactionHash, UpfrontPaymentRecord,
+};
+use cassis_core::network::{Htlc, HtlcRequest, InvoiceTarget, NetworkId};
 use cassis_core::offline::endpoint_public_key;
 use cassis_core::protocol::{
-    Commit, Discard, Execute, FailReason, Invoice, Prepare, PreparePayee, Request, Response, Settle,
+    Commit, DirectReceiver, Discard, Execute, FailReason, Invoice, InvoiceBody, InvoiceNetwork,
+    InvoiceReceiver, Prepare, PreparePayee, Prepared, Request, Response, Settle,
 };
-use cassis_core::routing::{self, HopId, RouteAnnouncement, RoutePlan, RouteSearch};
+use cassis_core::routing::{self, HopId, HopLimits, RouteAnnouncement, RoutePlan, RouteSearch};
 use cassis_core::transport::PeerAddr;
 use cassis_core::{Bytes32, OperationId, XOnlyPubKey, unix_now};
-use futures::future::join_all;
+use futures::future::{BoxFuture, join_all};
+use iroh_base::PublicKey;
 use std::collections::HashSet;
 use std::time::Duration;
 use tracing::{info, warn};
@@ -20,6 +27,8 @@ const POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Routes [`Node::pay_retrying`] tries by default.
 pub const DEFAULT_MAX_ROUTES: usize = 3;
+/// How long the invoice a payer builds to buy upfront credits lasts.
+const UPFRONT_INVOICE_SECS: u64 = 60 * 60;
 
 /// What came of an attempt to [`Node::pay`] an invoice.
 #[derive(Clone, Debug)]
@@ -77,6 +86,8 @@ pub enum HopError {
     Unresponsive(String),
     /// The hop gave up forwarding.
     Failed(FailReason),
+    /// The next hop rejected the outgoing HTLC this hop funded.
+    OutgoingRejected,
 }
 
 impl std::fmt::Display for HopError {
@@ -85,6 +96,7 @@ impl std::fmt::Display for HopError {
             Self::PrepareRefused(reason) => write!(f, "refused: {reason}"),
             Self::Unresponsive(error) => f.write_str(error),
             Self::Failed(reason) => reason.fmt(f),
+            Self::OutgoingRejected => f.write_str("the next hop rejected its outgoing HTLC"),
         }
     }
 }
@@ -211,6 +223,7 @@ pub struct RouteFinder {
     search: Option<RouteSearch>,
     skip_hops: HashSet<HopId>,
     skip_routers: HashSet<XOnlyPubKey>,
+    limits: HopLimits,
     /// Why routes the search found could not be planned.
     errors: Vec<String>,
 }
@@ -227,8 +240,18 @@ impl RouteFinder {
             search: None,
             skip_hops: HashSet::new(),
             skip_routers: HashSet::new(),
+            limits: HopLimits::NONE,
             errors: Vec::new(),
         }
+    }
+
+    /// Leaves out routes over hops charging more than `limits` allow
+    /// from now on.
+    pub fn limit(&mut self, limits: HopLimits) {
+        if let Some(search) = &mut self.search {
+            search.limit(limits);
+        }
+        self.limits = limits;
     }
 
     /// Leaves out routes over `hop` from now on.
@@ -283,6 +306,7 @@ impl RouteFinder {
                 self.skip_routers
                     .iter()
                     .for_each(|node| search.skip_router(*node));
+                search.limit(self.limits);
                 self.search.insert(search)
             }
         };
@@ -321,16 +345,36 @@ impl Node {
         relays: &[String],
         max_routes: usize,
     ) -> Result<PayReport, String> {
+        invoice.verify()?;
         if let Some(paid) = self.check_payable(invoice)? {
             return Ok(paid);
         }
+        self.pay_over_routes(invoice, from, relays, max_routes, true, &HashSet::new())
+            .await
+    }
+
+    /// [`Node::pay_retrying`] for an invoice checked already, skipping
+    /// the routers in `skip`, buying upfront credits if `buy_credits`.
+    async fn pay_over_routes(
+        &self,
+        invoice: &Invoice,
+        from: &NetworkId,
+        relays: &[String],
+        max_routes: usize,
+        buy_credits: bool,
+        skip: &HashSet<XOnlyPubKey>,
+    ) -> Result<PayReport, String> {
         // Every attempt routes over the same announcements. A direct
         // attempt fails at no hop, so it is the only one.
-        let mut routes = RouteFinder::new(invoice.clone(), from.clone(), relays.to_vec());
+        let mut routes = self.route_finder(invoice, from, relays);
+        skip.iter().for_each(|node| routes.skip_router(*node));
         let mut last: Option<PayReport> = None;
         for attempt in 1..=max_routes.max(1) {
             let report = match routes.next().await {
-                Ok(route) => self.pay_with_route(invoice, from, &route).await,
+                Ok(route) => {
+                    self.attempt(invoice, from, relays, &route, buy_credits)
+                        .await
+                }
                 Err(error) => Err(error),
             };
             let report = match report {
@@ -378,13 +422,36 @@ impl Node {
         relays: &[String],
         skip: &HashSet<XOnlyPubKey>,
     ) -> Result<PayReport, String> {
+        invoice.verify()?;
         if let Some(paid) = self.check_payable(invoice)? {
             return Ok(paid);
         }
-        let mut routes = RouteFinder::new(invoice.clone(), from.clone(), relays.to_vec());
+        let mut routes = self.route_finder(invoice, from, relays);
         skip.iter().for_each(|node| routes.skip_router(*node));
         let route = routes.next().await?;
-        self.pay_with_route(invoice, from, &route).await
+        self.attempt(invoice, from, relays, &route, true).await
+    }
+
+    /// The ways to pay `invoice` from `from` over the routers announced
+    /// on `relays`, within this node's [`HopLimits`] and around the
+    /// routers it blacklisted.
+    pub fn route_finder(
+        &self,
+        invoice: &Invoice,
+        from: &NetworkId,
+        relays: &[String],
+    ) -> RouteFinder {
+        let mut routes = RouteFinder::new(invoice.clone(), from.clone(), relays.to_vec());
+        routes.limit(self.hop_limits());
+        let now = unix_now();
+        match self.db().router_assessments().all() {
+            Ok(assessments) => assessments
+                .iter()
+                .filter(|assessment| assessment.blacklisted(now))
+                .for_each(|assessment| routes.skip_router(XOnlyPubKey(assessment.router.0))),
+            Err(error) => warn!("listing blacklisted routers: {error}"),
+        }
+        routes
     }
 
     /// Pay `invoice` from this node's `from` network over `route`, as
@@ -393,6 +460,10 @@ impl Node {
     ///
     /// `Err` is a payment that could not start. Otherwise the report
     /// holds the route attempted and the preimage, or what failed.
+    ///
+    /// Routers short of the upfront credits their upfront fee is
+    /// charged from are paid more, over routes found on `relays`, and
+    /// the route is PREPAREd again (see [`assessment`]).
     ///
     /// Once the first HTLC is funded the payment is journaled as a
     /// [`PendingPayment`]: if the payment fails afterwards, a serving
@@ -406,7 +477,23 @@ impl Node {
         &self,
         invoice: &Invoice,
         from: &NetworkId,
+        relays: &[String],
         route: &PayRoute,
+    ) -> Result<PayReport, String> {
+        invoice.verify()?;
+        self.attempt(invoice, from, relays, route, true).await
+    }
+
+    /// [`Node::pay_with_route`] for an invoice that verified, or that
+    /// this node built itself: buying upfront credits only if
+    /// `buy_credits`, else failing at the first hop short of them.
+    async fn attempt(
+        &self,
+        invoice: &Invoice,
+        from: &NetworkId,
+        relays: &[String],
+        route: &PayRoute,
+        buy_credits: bool,
     ) -> Result<PayReport, String> {
         let hash = invoice.body.payment_hash;
         let _busy = self
@@ -433,118 +520,95 @@ impl Node {
             id: *endpoint,
             relay: invoice.body.iroh_relay.clone(),
         };
-        let plan = routing::plan_route(
-            &route,
-            invoice.body.amount_msat,
-            invoice.incoming_delta_for(&payee_network),
-            unix_now(),
-        )?;
-        // Routers and the payee check the other legs at PREPARE.
-        if let Some(sender) = &sender {
-            sender
-                .check_htlc_amount(plan.amounts[0])
-                .map_err(|e| format!("cannot send on {from}: {e}"))?;
-        }
         // Hop `i` of the route, as the report names it.
         let failed_hop = |i: usize, error: HopError| FailedHop {
             index: i,
             node: route[i].node_pubkey,
             error,
         };
-        let hops: Vec<Hop> = route
-            .iter()
-            .enumerate()
-            .map(|(i, announcement)| {
-                let id = announcement.iroh_peer_id.trim().parse().map_err(|e| {
-                    format!("hop {} peer id {}: {e}", i + 1, announcement.iroh_peer_id)
-                })?;
-                Ok(Hop {
-                    peer: PeerAddr {
-                        id,
-                        relay: announcement.iroh_relay.clone(),
-                    },
-                    prepare: Prepare {
-                        payment_hash: hash,
-                        operation_id: OperationId::random(),
-                        amount_msat: plan.amounts[i],
-                        outgoing_amount_msat: plan.amounts[i + 1],
-                        incoming_network: announcement.from.clone(),
-                        outgoing_network: announcement.to.clone(),
-                        incoming_expiry: plan.expiries[i],
-                        outgoing_expiry: plan.expiries[i + 1],
-                    },
-                })
-            })
-            .collect::<Result<_, String>>()?;
-        info!(
-            "paying {} msat ({} msat with fees) from {from} to {payee_network} over {} hop(s)",
-            invoice.body.amount_msat,
-            plan.amounts[0],
-            hops.len()
-        );
 
-        // PREPARE every hop, and the payee, at once. All replies are
-        // awaited, so every hop that might hold a reservation is known
-        // when aborting.
-        let payee_prepare = Request::PreparePayee(PreparePayee {
-            payment_hash: hash,
-            network: payee_network.clone(),
-            expiry: plan.expiries[hops.len()],
-            metadata: invoice.body.metadata.clone(),
-        });
-        let (replies, payee_reply) = futures::join!(
-            join_all(hops.iter().map(|hop| async move {
-                let prepare = Request::Prepare(hop.prepare.clone());
-                self.request(&hop.peer, &prepare).await
-            })),
-            self.request(&payee, &payee_prepare),
-        );
-        let mut targets = Vec::with_capacity(hops.len() + 1);
-        for (i, reply) in replies.into_iter().enumerate() {
-            match reply {
-                Ok(Response::Prepared(Ok(target))) => targets.push(target),
-                Ok(Response::Prepared(Err(reason))) => {
+        // PREPARE, and once more after buying the upfront credits some
+        // hops were short of.
+        let mut bought = false;
+        let (plan, hops, prepared) = loop {
+            let plan = routing::plan_route(
+                &route,
+                invoice.body.amount_msat,
+                invoice.incoming_delta_for(&payee_network),
+                unix_now(),
+            )?;
+            // Routers and the payee check the other legs at PREPARE.
+            if let Some(sender) = &sender {
+                sender
+                    .check_htlc_amount(plan.amounts[0])
+                    .map_err(|e| format!("cannot send on {from}: {e}"))?;
+            }
+            let hops = plan_hops(&route, &plan, hash)?;
+            info!(
+                "paying {} msat ({} msat with fees) from {from} to {payee_network} over {} hop(s)",
+                invoice.body.amount_msat,
+                plan.amounts[0],
+                hops.len()
+            );
+            let payee_prepare = Request::PreparePayee(PreparePayee {
+                payment_hash: hash,
+                network: payee_network.clone(),
+                expiry: plan.expiries[hops.len()],
+                metadata: invoice.body.metadata.clone(),
+            });
+            let prepared = match self.prepare(&route, &hops, &payee, &payee_prepare).await {
+                Ok(prepared) => prepared,
+                Err((message, hop)) => {
+                    return Ok(PayReport::failed(
+                        PayPhase::Prepare,
+                        route.clone(),
+                        message,
+                        hop.map(|(i, error)| failed_hop(i, error)),
+                    ));
+                }
+            };
+            let short = match self.check_credits(&route, &prepared) {
+                Ok(short) if short.is_empty() => break (plan, hops, prepared),
+                Ok(short) => short,
+                Err((i, reason)) => {
                     self.discard_hops(&hops).await;
                     return Ok(PayReport::failed(
                         PayPhase::Prepare,
                         route.clone(),
-                        format!("hop {} refused: {reason}", i + 1),
+                        format!("hop {}: {reason}", i + 1),
                         Some(failed_hop(i, HopError::PrepareRefused(reason))),
                     ));
                 }
-                other => {
-                    self.discard_hops(&hops).await;
-                    let error = unexpected(other);
+            };
+            // Nothing is held for long: buying may take a while.
+            self.discard_hops(&hops).await;
+            let first = short[0];
+            if bought || !buy_credits {
+                let reason = "not enough upfront credits".to_string();
+                return Ok(PayReport::failed(
+                    PayPhase::Prepare,
+                    route.clone(),
+                    format!("hop {}: {reason}", first + 1),
+                    Some(failed_hop(first, HopError::PrepareRefused(reason))),
+                ));
+            }
+            for i in short {
+                if let Err(error) = self
+                    .buy_credits(&route, i, &prepared[i], from, relays)
+                    .await
+                {
+                    let reason = format!("could not buy upfront credits: {error}");
                     return Ok(PayReport::failed(
                         PayPhase::Prepare,
                         route.clone(),
-                        format!("hop {}: {error}", i + 1),
-                        Some(failed_hop(i, HopError::Unresponsive(error))),
+                        format!("hop {}: {reason}", i + 1),
+                        Some(failed_hop(i, HopError::PrepareRefused(reason))),
                     ));
                 }
             }
-        }
-        match payee_reply {
-            Ok(Response::PayeePrepared(Ok(()))) => {}
-            Ok(Response::PayeePrepared(Err(reason))) => {
-                self.discard_hops(&hops).await;
-                return Ok(PayReport::failed(
-                    PayPhase::Prepare,
-                    route,
-                    format!("payee refused: {reason}"),
-                    None,
-                ));
-            }
-            other => {
-                self.discard_hops(&hops).await;
-                return Ok(PayReport::failed(
-                    PayPhase::Prepare,
-                    route,
-                    format!("payee: {}", unexpected(other)),
-                    None,
-                ));
-            }
-        }
+            bought = true;
+        };
+        let mut targets: Vec<InvoiceTarget> = prepared.iter().map(|p| p.target.clone()).collect();
         targets.push(payee_target);
 
         let funded = match (&funder, &sender) {
@@ -607,21 +671,54 @@ impl Node {
                 incoming_descriptor: descriptor,
                 outgoing_target: targets[i + 1].clone(),
             };
-            descriptor = match self
+            let reply = self
                 .request_until_done(
                     &hop.peer,
                     &Request::Execute(execute),
                     hop.prepare.outgoing_expiry,
                 )
-                .await
-            {
+                .await;
+            // A hop that answers EXECUTE with its outcome is charged
+            // its upfront fee once it may have funded its outgoing HTLC,
+            // whatever the outcome.
+            let fee = match &reply {
+                Ok(Response::Executed(_)) => Some(prepared[i].upfront.fee_msat()),
+                Ok(Response::HopFailed(reason)) if reason.keeps_upfront_fee() => {
+                    Some(prepared[i].upfront.fee_msat())
+                }
+                Ok(Response::HopFailed(_)) => Some(0),
+                _ => None,
+            };
+            if let Some(fee) = fee {
+                let payer = self.payer_key(&hop.peer.id);
+                self.note(&route[i].node_pubkey, |a| a.executed(&payer, fee));
+            }
+            descriptor = match reply {
                 Ok(Response::Executed(next)) => next,
+                // The HTLC the previous hop funded was rejected: it is
+                // to blame. TODO: check that HTLC on its network here,
+                // to blame this hop instead when it verifies, rather
+                // than take its word for it.
+                Ok(Response::HopFailed(FailReason::IncomingRejected)) if i > 0 => {
+                    self.discard_hops(&hops[i..]).await;
+                    let error = HopError::OutgoingRejected;
+                    let failed = hops[i - 1].routed(Some(error.to_string()));
+                    self.note_failure(&route[i - 1], |a| a.failed_execute(failed));
+                    return Ok(PayReport::failed(
+                        PayPhase::Execute,
+                        route.clone(),
+                        locked(format!("hop {i} failed: {error}")),
+                        Some(failed_hop(i - 1, error)),
+                    ));
+                }
                 other => {
                     self.discard_hops(&hops[i..]).await;
                     let error = match other {
                         Ok(Response::HopFailed(reason)) => HopError::Failed(reason),
                         other => HopError::Unresponsive(unexpected(other)),
                     };
+                    let failed = hop.routed(Some(error.to_string()));
+                    self.note_failure(&route[i], |a| a.failed_execute(failed));
                     return Ok(PayReport::failed(
                         PayPhase::Execute,
                         route.clone(),
@@ -664,6 +761,20 @@ impl Node {
         };
         self.complete_payment(hash, from, &first, preimage)?;
         info!("paid {}: preimage {preimage}", hash.short());
+        let now = unix_now();
+        for ((announcement, hop), prepared) in route.iter().zip(&hops).zip(&prepared) {
+            let routed = hop.routed(None);
+            let payer = self.payer_key(&hop.peer.id);
+            // What the router gives back to the credits once it settles.
+            let credited = prepared
+                .upfront
+                .failure_fee_msat
+                .saturating_add(hop.prepare.upfront_refueling_msat);
+            self.note(&announcement.node_pubkey, |a| {
+                a.succeeded(routed);
+                a.settled(&payer, credited, now);
+            });
+        }
 
         // Let every hop claim right away instead of waiting to observe
         // the preimage downstream. They are told in the background: the
@@ -686,6 +797,226 @@ impl Node {
             .await;
         });
         Ok(PayReport::paid(route, preimage))
+    }
+
+    /// PREPARE every hop, and the payee, at once. All replies are
+    /// awaited, so every hop that might hold a reservation is known
+    /// when aborting. On a refusal, every hop is discarded, and the
+    /// error names the hop to blame, if one is.
+    async fn prepare(
+        &self,
+        route: &[RouteAnnouncement],
+        hops: &[Hop],
+        payee: &PeerAddr,
+        payee_prepare: &Request,
+    ) -> Result<Vec<Prepared>, (String, Option<(usize, HopError)>)> {
+        let (replies, payee_reply) = futures::join!(
+            join_all(hops.iter().map(|hop| async move {
+                let prepare = Request::Prepare(hop.prepare.clone());
+                self.request(&hop.peer, &prepare).await
+            })),
+            self.request(payee, payee_prepare),
+        );
+        let mut prepared = Vec::with_capacity(hops.len());
+        let mut refused = None;
+        for (i, reply) in replies.into_iter().enumerate() {
+            let error = match reply {
+                Ok(Response::Prepared(Ok(reply)))
+                    if reply.upfront.always_outgoing_fee_msat
+                        > route[i].upfront_always_outgoing_fee_msat
+                        || reply.upfront.failure_fee_msat > route[i].upfront_failure_fee_msat =>
+                {
+                    HopError::PrepareRefused(format!(
+                        "charges upfront fees of {} + {} msat, {} + {} msat announced",
+                        reply.upfront.always_outgoing_fee_msat,
+                        reply.upfront.failure_fee_msat,
+                        route[i].upfront_always_outgoing_fee_msat,
+                        route[i].upfront_failure_fee_msat
+                    ))
+                }
+                Ok(Response::Prepared(Ok(reply))) => {
+                    prepared.push(reply);
+                    continue;
+                }
+                Ok(Response::Prepared(Err(reason))) => HopError::PrepareRefused(reason),
+                other => HopError::Unresponsive(unexpected(other)),
+            };
+            let failed = hops[i].routed(Some(error.to_string()));
+            self.note_failure(&route[i], |a| a.failed_prepare(failed));
+            refused = Some((i, error));
+            break;
+        }
+        if let Some((i, error)) = refused {
+            self.discard_hops(hops).await;
+            let message = match &error {
+                HopError::PrepareRefused(reason) => format!("hop {} refused: {reason}", i + 1),
+                error => format!("hop {}: {error}", i + 1),
+            };
+            return Err((message, Some((i, error))));
+        }
+        let refused = match payee_reply {
+            Ok(Response::PayeePrepared(Ok(()))) => return Ok(prepared),
+            Ok(Response::PayeePrepared(Err(reason))) => format!("payee refused: {reason}"),
+            other => format!("payee: {}", unexpected(other)),
+        };
+        self.discard_hops(hops).await;
+        Err((refused, None))
+    }
+
+    /// Check the upfront credits every hop of `route` reported against
+    /// those expected (see [`RouterAssessment::reconcile`]). The hops
+    /// short of credits for their fee, or one this blacklisted, with
+    /// why.
+    fn check_credits(
+        &self,
+        route: &[RouteAnnouncement],
+        prepared: &[Prepared],
+    ) -> Result<Vec<usize>, (usize, String)> {
+        let now = unix_now();
+        let mut short = Vec::new();
+        for (i, (hop, reply)) in route.iter().zip(prepared).enumerate() {
+            let fee = reply.upfront.fee_msat();
+            if fee == 0 {
+                continue;
+            }
+            let payer = self
+                .payer_key_for(hop)
+                .map_err(|e| (i, format!("hop {} peer id: {e}", i + 1)))?;
+            let credits = reply.upfront.credits_msat;
+            match self.assess(&hop.node_pubkey, |a| a.reconcile(&payer, credits, fee, now)) {
+                Ok(Reconciled::Agreed) => {}
+                Ok(Reconciled::Followed) => info!(
+                    "{} reports {credits} msat of upfront credits: following it",
+                    hop.autoname()
+                ),
+                Ok(Reconciled::Blacklisted(reason)) => {
+                    warn!("blacklisting {}: {reason}", hop.autoname());
+                    return Err((i, format!("blacklisted: {reason}")));
+                }
+                Err(error) => warn!("assessing {}: {error}", hop.autoname()),
+            }
+            if reply.upfront.payment_hash.is_some() {
+                short.push(i);
+            }
+        }
+        Ok(short)
+    }
+
+    /// Buy upfront credits from the router of hop `i` of `route`, which
+    /// PREPARE answered with `prepared`: pay it an invoice built from
+    /// [`Prepared::upfront_payment`], on the network the hop receives
+    /// on, over routes from `from` that need no credits bought.
+    ///
+    /// Buys [`upfront_payment_msat`] of the router's
+    /// [`RouterAssessment::prepayment_multiple`] and the highest upfront
+    /// fee of the route up to it.
+    fn buy_credits<'a>(
+        &'a self,
+        route: &'a [RouteAnnouncement],
+        i: usize,
+        prepared: &'a Prepared,
+        from: &'a NetworkId,
+        relays: &'a [String],
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let hop = &route[i];
+            let now = unix_now();
+            let multiple = self
+                .assessment(&hop.node_pubkey)
+                .map_or(BASE_PREPAYMENT_MULTIPLE, |a| a.prepayment_multiple(now));
+            let max_fee = route[..=i]
+                .iter()
+                .map(|hop| hop.upfront_fee_msat())
+                .max()
+                .unwrap_or(0)
+                .max(prepared.upfront.fee_msat());
+            let amount_msat = upfront_payment_msat(multiple, max_fee).max(hop.min_htlc_msat);
+            let invoice = upfront_invoice(hop, prepared, amount_msat)?;
+            info!(
+                "buying {amount_msat} msat of upfront credits from {} on {}",
+                hop.autoname(),
+                hop.from
+            );
+            // The router is not routed through to itself.
+            let skip = HashSet::from([hop.node_pubkey]);
+            self.pay_over_routes(&invoice, from, relays, DEFAULT_MAX_ROUTES, false, &skip)
+                .await?
+                .into_result()?;
+            let payer = self.payer_key_for(hop)?;
+            let record = UpfrontPaymentRecord {
+                payment_hash: invoice.body.payment_hash.0,
+                amount_msat,
+                network: from.0.clone(),
+                at: unix_now(),
+            };
+            self.note(&hop.node_pubkey, |a| a.bought(&payer, record));
+            Ok(())
+        })
+    }
+
+    /// The key `peer` knows this node's upfront credits by: that of the
+    /// endpoint the node talks to it from (see [`Node::peer_endpoint`]).
+    fn payer_key(&self, peer: &PublicKey) -> [u8; 32] {
+        *endpoint_public_key(&self.0.keys.peer_endpoint_secret(peer)).as_bytes()
+    }
+
+    /// [`Node::payer_key`] for the router `announcement` is of.
+    fn payer_key_for(&self, announcement: &RouteAnnouncement) -> Result<[u8; 32], String> {
+        let peer = announcement
+            .iroh_peer_id
+            .trim()
+            .parse()
+            .map_err(|e| format!("{}: {e}", announcement.iroh_peer_id))?;
+        Ok(self.payer_key(&peer))
+    }
+
+    /// What this node knows of `router`.
+    fn assessment(&self, router: &XOnlyPubKey) -> Option<RouterAssessment> {
+        self.db()
+            .router_assessments()
+            .get(RouterKey(router.0))
+            .ok()
+            .flatten()
+    }
+
+    /// Apply `change` to the assessment of `router`, and keep it.
+    fn assess<T>(
+        &self,
+        router: &XOnlyPubKey,
+        change: impl FnOnce(&mut RouterAssessment) -> T,
+    ) -> Result<T, String> {
+        self.db()
+            .write(|tx| {
+                let mut assessment = tx
+                    .router_assessments()
+                    .get(RouterKey(router.0))?
+                    .unwrap_or_else(|| RouterAssessment::new(router.0));
+                let changed = change(&mut assessment);
+                tx.router_assessments().upsert(&assessment)?;
+                Ok::<_, orangedb::Error>(changed)
+            })
+            .map_err(db_error)
+    }
+
+    /// [`Node::assess`], logging a failure to keep it.
+    /// Record a failure of `hop`'s router with `failed`, logging the
+    /// blacklisting it brings about, if any.
+    fn note_failure(
+        &self,
+        hop: &RouteAnnouncement,
+        failed: impl FnOnce(&mut RouterAssessment) -> Option<String>,
+    ) {
+        match self.assess(&hop.node_pubkey, failed) {
+            Ok(Some(reason)) => warn!("blacklisting {}: {reason}", hop.autoname()),
+            Ok(None) => {}
+            Err(error) => warn!("assessing {}: {error}", hop.autoname()),
+        }
+    }
+
+    fn note(&self, router: &XOnlyPubKey, change: impl FnOnce(&mut RouterAssessment)) {
+        if let Err(error) = self.assess(router, change) {
+            warn!("assessing router {}: {error}", router.to_hex());
+        }
     }
 
     /// Turn the pending payment of `htlc` on `network` into an outgoing
@@ -712,11 +1043,10 @@ impl Node {
             .map_err(db_error)
     }
 
-    /// Whether `invoice` can be paid by this wallet: `Some` report when
-    /// it already paid it.
+    /// Whether `invoice`, verified or built by this wallet, can be paid
+    /// by it: `Some` report when it already paid it.
     fn check_payable(&self, invoice: &Invoice) -> Result<Option<PayReport>, String> {
         let hash = invoice.body.payment_hash;
-        invoice.verify()?;
         // The payee and payer journals both key on the payment hash, so
         // a wallet cannot be both ends of one payment: claiming would
         // record the incoming transaction only after the outgoing one was
@@ -799,6 +1129,98 @@ impl Node {
 struct Hop {
     peer: PeerAddr,
     prepare: Prepare,
+}
+
+impl Hop {
+    /// The hop as a router's assessment records it.
+    fn routed(&self, error: Option<String>) -> RoutedPayment {
+        RoutedPayment {
+            payment_hash: self.prepare.payment_hash.0,
+            amount_msat: self.prepare.amount_msat,
+            outgoing_amount_msat: self.prepare.outgoing_amount_msat,
+            incoming_network: self.prepare.incoming_network.0.clone(),
+            outgoing_network: self.prepare.outgoing_network.0.clone(),
+            error,
+            at: unix_now(),
+        }
+    }
+}
+
+/// The PREPAREs of the hops of `route` for `plan`, each under a fresh
+/// operation id.
+fn plan_hops(
+    route: &[RouteAnnouncement],
+    plan: &RoutePlan,
+    payment_hash: Bytes32,
+) -> Result<Vec<Hop>, String> {
+    route
+        .iter()
+        .enumerate()
+        .map(|(i, announcement)| {
+            let id =
+                announcement.iroh_peer_id.trim().parse().map_err(|e| {
+                    format!("hop {} peer id {}: {e}", i + 1, announcement.iroh_peer_id)
+                })?;
+            Ok(Hop {
+                peer: PeerAddr {
+                    id,
+                    relay: announcement.iroh_relay.clone(),
+                },
+                prepare: Prepare {
+                    payment_hash,
+                    operation_id: OperationId::random(),
+                    amount_msat: plan.amounts[i],
+                    outgoing_amount_msat: plan.amounts[i + 1],
+                    incoming_network: announcement.from.clone(),
+                    outgoing_network: announcement.to.clone(),
+                    incoming_expiry: plan.expiries[i],
+                    outgoing_expiry: plan.expiries[i + 1],
+                    upfront_refueling_msat: plan.upfront_refuelings_msat[i],
+                },
+            })
+        })
+        .collect()
+}
+
+/// The invoice paying `amount_msat` of upfront credits to the router of
+/// `hop`, as its PREPARE answer `prepared` has them bought: direct and
+/// unsigned, at the hop's incoming target, which on every network but
+/// Lightning is the router's claim key whatever the payment.
+fn upfront_invoice(
+    hop: &RouteAnnouncement,
+    prepared: &Prepared,
+    amount_msat: u64,
+) -> Result<Invoice, String> {
+    if matches!(prepared.target, InvoiceTarget::Lightning { .. }) {
+        return Err(format!(
+            "they cannot be bought on {}, whose targets are per payment",
+            hop.from
+        ));
+    }
+    let (payment_hash, metadata) = prepared.upfront.payment(amount_msat)?;
+    let payee = hop
+        .iroh_peer_id
+        .trim()
+        .parse()
+        .map_err(|e| format!("peer id {}: {e}", hop.iroh_peer_id))?;
+    Ok(Invoice {
+        body: InvoiceBody {
+            payment_hash,
+            amount_msat,
+            expires_at: unix_now() + UPFRONT_INVOICE_SECS,
+            networks: vec![InvoiceNetwork {
+                target: prepared.target.clone(),
+                incoming_delta_secs: None,
+            }],
+            description: Some("upfront credits".into()),
+            metadata: Some(metadata),
+            iroh_relay: hop.iroh_relay.clone(),
+        },
+        receiver: InvoiceReceiver::Direct(DirectReceiver {
+            payee,
+            payee_signature: None,
+        }),
+    })
 }
 
 /// Human-readable account of a reply that was not the expected one.

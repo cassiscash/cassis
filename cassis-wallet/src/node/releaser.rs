@@ -3,6 +3,7 @@
 use async_trait::async_trait;
 use cassis_core::Bytes32;
 use cassis_core::protocol::{Commit, PreparePayee};
+use iroh_base::PublicKey;
 
 /// What a [`PreimageReleaser`] lets a COMMIT claim.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,4 +30,11 @@ pub trait PreimageReleaser: Send + Sync {
     /// The preimage to claim the HTLC of `commit` with, and what it
     /// must be worth, or `None` to refuse the payment.
     async fn release(&self, commit: &Commit) -> Option<Released>;
+
+    /// The HTLC of `commit`, which `peer` sent, is claimed with what
+    /// [`PreimageReleaser::release`] handed over. Called once the claim
+    /// went through, before the node records the payment.
+    async fn claimed(&self, commit: &Commit, peer: &PublicKey, released: &Released) {
+        let _ = (commit, peer, released);
+    }
 }
