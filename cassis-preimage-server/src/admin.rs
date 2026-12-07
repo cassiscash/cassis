@@ -14,7 +14,7 @@ use cassis_admin::view::{ago, fact, sat, stat, until};
 use cassis_admin::{AdminConfig, AdminEdit, App, Args, ConfigFile, Identity, Refresh};
 use cassis_core::routing::{autohue, autoname};
 use cassis_core::{Bytes32, Network, NetworkId, XOnlyPubKey, unix_now};
-use cassis_wallet::stored;
+use cassis_node::stored;
 use futures::future::BoxFuture;
 use hypereffect::vtree::{Node, badge, card, column, list, notice, row, tab, text};
 use std::collections::BTreeMap;

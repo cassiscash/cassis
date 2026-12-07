@@ -148,6 +148,19 @@ impl WalletConfig {
         Self::load(dir)
     }
 
+    /// Write a fresh config in `dir` whose node identity derives from
+    /// `mnemonic`, for hosts that hold the seed themselves. Refuses to
+    /// replace an existing one.
+    pub fn create(dir: &Path, mnemonic: &str) -> Result<Self, String> {
+        let path = dir.join(FILE);
+        if path.exists() {
+            return Err(format!("{} exists already", path.display()));
+        }
+        NodeKeys::from_mnemonic(mnemonic).map_err(|e| e.to_string())?;
+        write_private(&path, &template(mnemonic))?;
+        Self::load(dir)
+    }
+
     pub fn load(dir: &Path) -> Result<Self, String> {
         let path = dir.join(FILE);
         let text =

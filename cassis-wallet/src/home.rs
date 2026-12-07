@@ -10,7 +10,6 @@
 //! their wallet the same way, next to their own files.
 
 use crate::config::{self, WalletConfig};
-use crate::db::Db;
 use cassis_core::keys::{Mnemonic, NodeKeys};
 use cassis_core::{Network, NetworkId};
 use cassis_networks::NetworkSettings;
@@ -22,24 +21,11 @@ use cassis_networks::bark_lightning;
 use cassis_networks::cashu;
 #[cfg(feature = "spark-lightning")]
 use cassis_networks::spark_lightning;
-use std::path::{Path, PathBuf};
+use cassis_node::db::Db;
+use cassis_node::open_db;
+use std::path::PathBuf;
 use std::sync::Arc;
 use tracing::{Span, warn};
-
-/// The wallet database of the node living in `dir`, readable by its
-/// owner only.
-pub fn open_db(dir: &Path) -> Result<Arc<Db>, String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-    let path = dir.join("wallet.redb");
-    let db = Db::open(&path).map_err(|e| format!("open {}: {e}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("restrict {}: {e}", path.display()))?;
-    }
-    Ok(Arc::new(db))
-}
 
 pub struct Home {
     pub dir: PathBuf,

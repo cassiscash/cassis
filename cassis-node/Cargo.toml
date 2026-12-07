@@ -1,0 +1,23 @@
+[package]
+name = "cassis-node"
+edition.workspace = true
+
+# A Cassis node: pays and is paid over iroh, routes for whoever hands it
+# a router, and keeps what it must not lose in its own database. The
+# money is never its own: each network's HTLCs are locked, verified,
+# claimed and refunded by whatever implements `HtlcFunder` and
+# `HtlcReceiver` for it (a full `Network` adapter, or a host wallet).
+
+[dependencies]
+async-trait = { workspace = true }
+cassis-core = { workspace = true, features = ["node"] }
+futures = { workspace = true }
+iroh-base = { workspace = true }
+orangedb = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+ritualistic = { workspace = true }

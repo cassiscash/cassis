@@ -17,7 +17,7 @@
 //! TypeScript section below).
 
 use cassis_core::protocol::{Invoice, Request, Response};
-use cassis_core::{NetworkId, unix_now};
+use cassis_core::{NetworkId, wallet_api};
 use futures::lock::Mutex;
 use iroh::endpoint::{Connection, RecvStream, SendStream, presets};
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayUrl, SecretKey};
@@ -139,21 +139,7 @@ fn endpoint_addr(peer: &str, relay: Option<&str>) -> Result<EndpointAddr, String
 /// read exactly what the Rust side would.
 #[wasm_bindgen(js_name = parseInvoice, unchecked_return_type = "string")]
 pub fn parse_invoice(json: &str) -> Result<String, JsValue> {
-    let invoice: Invoice =
-        serde_json::from_str(json).map_err(|e| js_error(format!("invalid invoice: {e}")))?;
-    invoice.verify().map_err(js_error)?;
-    for entry in &invoice.body.networks {
-        NetworkId::parse(&entry.target.network().0).map_err(js_error)?;
-    }
-    if invoice.body.amount_msat == 0 {
-        return Err(js_error("invoice amount is zero"));
-    }
-    if invoice.body.expires_at <= unix_now() {
-        return Err(js_error("invoice expired"));
-    }
-    if invoice.body.networks.is_empty() {
-        return Err(js_error("invoice names no network"));
-    }
+    let invoice = wallet_api::parse_invoice(json).map_err(js_error)?;
     serde_json::to_string(&invoice).map_err(js_error)
 }
 
@@ -166,8 +152,9 @@ pub fn parse_network_id(spec: &str) -> Result<String, JsValue> {
 /// The default safety margin (seconds) of an HTLC received on `network`.
 #[wasm_bindgen(js_name = defaultIncomingDelta)]
 pub fn default_incoming_delta(network: &str) -> Result<u32, JsValue> {
-    let id = NetworkId::parse(network).map_err(js_error)?;
-    Ok(id.default_incoming_delta() as u32)
+    wallet_api::default_incoming_delta(network)
+        .map(|secs| secs as u32)
+        .map_err(js_error)
 }
 
 /// Typical seconds one hop on `network` adds to a payment on the happy
@@ -175,8 +162,9 @@ pub fn default_incoming_delta(network: &str) -> Result<u32, JsValue> {
 /// route's hops to estimate how long paying will take.
 #[wasm_bindgen(js_name = expectedHopWait)]
 pub fn expected_hop_wait(network: &str) -> Result<u32, JsValue> {
-    let id = NetworkId::parse(network).map_err(js_error)?;
-    Ok(id.expected_wait_secs() as u32)
+    wallet_api::expected_hop_wait(network)
+        .map(|secs| secs as u32)
+        .map_err(js_error)
 }
 
 /// The `cassis-hop` ALPN, as a string.

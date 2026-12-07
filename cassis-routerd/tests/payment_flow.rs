@@ -12,10 +12,10 @@ use cassis_core::{
     Bytes32, Htlc, HtlcDescriptor, InvoiceTarget, Network, NetworkError, NetworkId, OutgoingState,
     XOnlyPubKey, unix_now,
 };
+use cassis_node::db::{PendingPaymentHash, TransactionHash};
+use cassis_node::{DEFAULT_SETTLE_INTERVAL, Node, NodeConfig, open_db};
 use cassis_routerd::db::{Db as RouterDb, HopState};
 use cassis_routerd::router::{RouteOffer, Router, RoutingPolicy};
-use cassis_wallet::db::{PendingPaymentHash, TransactionHash};
-use cassis_wallet::{DEFAULT_SETTLE_INTERVAL, Node, NodeConfig, open_db};
 use ritualistic::server::{CustomRelay, RelayInternals};
 use ritualistic::{Event, Filter};
 use std::collections::HashMap;

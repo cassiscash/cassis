@@ -55,7 +55,7 @@ use cassis_core::receive::{
 };
 use cassis_core::transport::{Handler, PeerAddr, Services, Transport};
 use cassis_core::{Bytes32, unix_now};
-use cassis_wallet::node::verify_incoming;
+use cassis_node::node::verify_incoming;
 use iroh_base::PublicKey;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};

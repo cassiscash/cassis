@@ -36,12 +36,13 @@ use cassis_core::receive::{GatewayInvoiceFor, GatewayRequest, GatewayResponse, G
 use cassis_core::routing::{self, DEFAULT_NOSTR_RELAYS, TEST_NOSTR_RELAYS};
 use cassis_core::transport::{PeerAddr, Transport};
 use cassis_core::{Bytes32, Invoice, NetworkId, unix_now};
-use cassis_wallet::db::{Direction, FullDelegationId, InvoiceHash, InvoiceState};
-use cassis_wallet::node::{
+use cassis_node::db::{Direction, FullDelegationId, InvoiceHash, InvoiceState};
+use cassis_node::node::{
     ConfigLink, DEFAULT_MAX_ROUTES, FixedProviders, OfflineEndpoints, authorize_gateway,
     create_gateway_invoice, redeem_offline_payments, revoke_delegation,
 };
-use cassis_wallet::{DEFAULT_SETTLE_INTERVAL, Home, Node, NodeConfig};
+use cassis_node::{DEFAULT_SETTLE_INTERVAL, Node, NodeConfig};
+use cassis_wallet::Home;
 use clap::{Parser, Subcommand};
 use iroh_base::PublicKey;
 use std::path::PathBuf;
@@ -877,7 +878,7 @@ async fn redeem(
             }
         }
     };
-    let servers_of = |stored: &[cassis_wallet::stored::StoredPeerAddr]| {
+    let servers_of = |stored: &[cassis_node::stored::StoredPeerAddr]| {
         stored
             .iter()
             .map(PeerAddr::try_from)

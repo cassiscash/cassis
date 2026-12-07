@@ -58,7 +58,7 @@ pub use db::Db;
 #[orangedb::schema]
 pub mod db {
     use super::db_v1;
-    use cassis_wallet::stored::StoredDescriptor;
+    use cassis_node::stored::StoredDescriptor;
 
     /// Payments, whose stored descriptors gained the variants of new
     /// networks.
@@ -119,7 +119,7 @@ pub mod db {
 /// rows are stored, and the indexes orangedb needs.
 #[orangedb::schema]
 pub mod db_v1 {
-    use cassis_wallet::stored::v1::StoredDescriptor;
+    use cassis_node::stored::v1::StoredDescriptor;
 
     #[entity]
     #[derive(Debug, Clone, PartialEq)]
@@ -138,7 +138,7 @@ pub mod db_v1 {
     }
 }
 
-use cassis_wallet::stored::{self, stored_metadata};
+use cassis_node::stored::{self, stored_metadata};
 use db::{Payment, PaymentHash, Revocation, RevocationKey};
 
 pub struct ServerConfig {

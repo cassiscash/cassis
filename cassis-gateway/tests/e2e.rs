@@ -29,15 +29,15 @@ use cassis_core::{
 use cassis_gateway::admin::GatewayAdmin;
 use cassis_gateway::config as gateway_config;
 use cassis_gateway::{Gateway, GatewayConfig, GatewayPolicy};
-use cassis_preimage_server::admin::PreimageAdmin;
-use cassis_preimage_server::config as server_config;
-use cassis_preimage_server::{Db, PreimageServer, ServerConfig, Stats};
-use cassis_wallet::db::{Db as WalletDb, DelegationLinkKind, InvoiceHash, InvoiceState};
-use cassis_wallet::node::{
+use cassis_node::db::{Db as WalletDb, DelegationLinkKind, InvoiceHash, InvoiceState};
+use cassis_node::node::{
     ConfigLink, FixedProviders, OfflineEndpoints, RedeemReport, authorize_gateway,
     create_gateway_invoice, redeem_offline_payments, revoke_delegation,
 };
-use cassis_wallet::{DEFAULT_SETTLE_INTERVAL, Node, NodeConfig, open_db};
+use cassis_node::{DEFAULT_SETTLE_INTERVAL, Node, NodeConfig, open_db};
+use cassis_preimage_server::admin::PreimageAdmin;
+use cassis_preimage_server::config as server_config;
+use cassis_preimage_server::{Db, PreimageServer, ServerConfig, Stats};
 use futures::future::BoxFuture;
 use hyperb_cassis_wallet::{Host, WalletAdmin};
 use hypereffect::json;

@@ -10,8 +10,8 @@
 //! order again. A flow without an `id` gets an order of its own.
 
 use cassis_core::{Invoice, unix_now};
-use cassis_wallet::Node;
-use cassis_wallet::db::{InvoiceHash, InvoiceState};
+use cassis_node::Node;
+use cassis_node::db::{InvoiceHash, InvoiceState};
 use hypereffect::message::{encode_line, parse_line};
 use hypereffect::vtree::{self, button, card, column, input, list, notice, text};
 use hypereffect::{Action, Handler, Metadata, RendererMessage, ServerMessage, json};
@@ -174,6 +174,8 @@ async fn serve_flow(
         match RendererMessage::parse(&line) {
             Ok(RendererMessage::Action(action)) => flow.on_action(&action).await?,
             Ok(RendererMessage::Hello(_)) => warn!("ignoring a second hello"),
+            // The page has no file control.
+            Ok(RendererMessage::File(_)) => warn!("ignoring a file"),
             Err(error) => warn!("ignoring message: {error}"),
         }
     }

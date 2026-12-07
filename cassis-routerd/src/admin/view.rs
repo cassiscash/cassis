@@ -9,8 +9,8 @@ use cassis_admin::view::{act, ago, fact, field, number, options, short_hash, sub
 use cassis_core::NetworkId;
 use cassis_core::OperationId;
 use cassis_core::routing::{self, ANNOUNCEMENT_MAX_AGE_SECS, route_d_tag};
+use cassis_node::stored::StoredFailReason;
 use cassis_routerd::db::{Hop, HopState};
-use cassis_wallet::stored::StoredFailReason;
 use hypereffect::vtree::{Node, badge, card, checkbox, column, list, row, select, tab, text};
 use hypereffect::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};

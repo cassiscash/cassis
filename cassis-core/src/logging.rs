@@ -15,6 +15,7 @@ const BOLD: &str = "\x1b[1m";
 const OUR_CRATES: &[&str] = &[
     "cassis_core",
     "cassis_networks",
+    "cassis_node",
     "cassis_routerd",
     "cassis_wallet",
     "cassis_arkade",
@@ -51,7 +52,7 @@ pub fn init_logging() {
         .init();
 }
 
-/// `cassis_wallet::node::payer` renders as `wallet::payer`, in a color
+/// `cassis_node::node::payer` renders as `node::payer`, in a color
 /// picked from the crate name.
 fn context(target: &str) -> (&'static str, String) {
     const COLORS: &[&str] = &[

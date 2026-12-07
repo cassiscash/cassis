@@ -17,9 +17,7 @@ pub use db_schema::*;
 pub mod db_schema {
     use super::v1;
     use cassis_core::network::NetworkId;
-    use cassis_wallet::stored::{
-        StoredHtlc, StoredPayeeGatewayReceiveAuthorization, StoredPeerAddr,
-    };
+    use cassis_node::stored::{StoredHtlc, StoredPayeeGatewayReceiveAuthorization, StoredPeerAddr};
 
     // Rows whose stored authorizations and HTLCs gained the variants of
     // new networks.
@@ -140,7 +138,7 @@ pub mod db_schema {
 #[orangedb::schema]
 pub mod v1 {
     use cassis_core::network::NetworkId;
-    use cassis_wallet::stored::v1::{StoredHtlc, StoredPayeeGatewayReceiveAuthorization};
+    use cassis_node::stored::v1::{StoredHtlc, StoredPayeeGatewayReceiveAuthorization};
 
     #[entity]
     #[derive(Clone, Debug, PartialEq)]

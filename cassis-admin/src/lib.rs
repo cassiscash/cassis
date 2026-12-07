@@ -336,6 +336,8 @@ impl Server {
         match RendererMessage::parse(line) {
             Ok(RendererMessage::Action(action)) => self.on_action(session, &action),
             Ok(RendererMessage::Hello(_)) => warn!("admin: ignoring a second hello"),
+            // No page here has a file control.
+            Ok(RendererMessage::File(_)) => warn!("admin: ignoring a file"),
             Err(error) => warn!("admin: ignoring a message: {error}"),
         }
     }

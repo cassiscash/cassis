@@ -1,0 +1,8 @@
+# flutter_rust_bridge_codegen 2.13.0 (the version in Cargo.toml):
+#   flutter_rust_bridge_codegen generate
+# from this directory. The Dart lands in dart/lib/src/rust, next to the
+# hand-written dart/lib/cassis.dart; dart/ is the Flutter package wallets
+# depend on (see README.md).
+rust_input: crate::api
+rust_root: .
+dart_output: dart/lib/src/rust

@@ -1,0 +1,38 @@
+[package]
+name = "cassis-plugin"
+edition.workspace = true
+
+# Cassis for wallets that already exist: the payments and the Cassis
+# Order Protocol, over iroh, with the money left to the wallet. It locks,
+# claims and refunds HTLCs through hooks it implements (`HtlcWallet`).
+# A plain Rust crate; the `uniffi` feature adds the bindings for React
+# Native (ubrn), Kotlin, Swift and Python. See README.md.
+
+[lib]
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[features]
+default = ["uniffi"]
+# The UniFFI scaffolding. Rust hosts turn it off.
+uniffi = ["dep:uniffi"]
+# The `uniffi-bindgen` binary, for the Kotlin, Swift and Python packages.
+bindgen = ["uniffi", "uniffi/cli"]
+
+[dependencies]
+async-trait = { workspace = true }
+cassis-cop = { workspace = true }
+cassis-core = { workspace = true, features = ["node"] }
+cassis-node = { workspace = true }
+iroh = { workspace = true }
+orangedb = { workspace = true }
+rustls = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
+tracing = { workspace = true }
+uniffi = { workspace = true, features = ["tokio"], optional = true }
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]

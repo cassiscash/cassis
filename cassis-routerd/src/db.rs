@@ -1,5 +1,5 @@
 //! `<data dir>/router.redb`: the hops the router routes, next to its
-//! wallet's `wallet.redb` (see [`cassis_wallet::db`]).
+//! wallet's `wallet.redb` (see [`cassis_node::db`]).
 //!
 //! A [`Hop`] is journaled once EXECUTEd and kept for good: in flight
 //! while its [`HopState`] is, then settled or failed.
@@ -14,7 +14,7 @@ pub use db_schema::*;
 #[orangedb::schema]
 pub mod db_schema {
     use super::v1;
-    use cassis_wallet::stored::{StoredFailReason, StoredHtlc, StoredInvoiceTarget};
+    use cassis_node::stored::{StoredFailReason, StoredHtlc, StoredInvoiceTarget};
 
     /// Hops, whose stored HTLCs and targets gained the variants of new
     /// networks.
@@ -289,7 +289,7 @@ pub mod db_schema {
 /// what decides how rows are stored, and the indexes orangedb needs.
 #[orangedb::schema]
 pub mod v1 {
-    use cassis_wallet::stored::v1::{StoredFailReason, StoredHtlc, StoredInvoiceTarget};
+    use cassis_node::stored::v1::{StoredFailReason, StoredHtlc, StoredInvoiceTarget};
 
     #[embed]
     #[derive(Clone, Debug, PartialEq, Eq)]

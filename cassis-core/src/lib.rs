@@ -16,6 +16,8 @@
 //!   default) the iroh transport nodes talk over. Without the feature
 //!   the crate stays light enough for network crates and wasm. Paying and receiving is `cassis-wallet`'s,
 //!   routing `cassis-routerd`'s.
+//! * [`wallet_api`] — the invoice and network checks every wallet
+//!   binding (`cassis-wasm`, `cassis-ffi`) exposes alike.
 
 pub mod keys;
 pub mod logging;
@@ -27,6 +29,7 @@ pub mod receive;
 pub mod routing;
 pub mod signing;
 pub mod transport;
+pub mod wallet_api;
 
 pub use network::{
     Htlc, HtlcDescriptor, HtlcFunder, HtlcReceiver, HtlcRequest, InvoiceTarget, LightningTarget,

@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! <dir>/config.toml         mnemonic, networks with their keys, terms, admin (see `cassis_gateway::config`)
-//! <dir>/wallet.redb         a `cassis-wallet` home for its funds (see `cassis_wallet::db`)
+//! <dir>/wallet.redb         a `cassis-wallet` home for its funds (see `cassis_node::db`)
 //! <dir>/gateway.redb        standing authorizations and HTLCs to payees (see `cassis_gateway::db`)
 //! <dir>/<kind>/<variant>/   private data of one network's wallet
 //! ```

@@ -1,7 +1,7 @@
 //! `<dir>/config.toml`: what the gateway does, written with a fresh
 //! mnemonic and nothing else on first start, then read, and edited by
 //! the admin interface, which applies changes right away and keeps
-//! comments. It is also a wallet config (see [`cassis_wallet::config`]),
+//! comments. It is also a wallet config (see `cassis-wallet`'s `config`),
 //! so `cassis-wallet --home <dir>` manages the gateway's funds.
 //!
 //! ```toml

@@ -1,6 +1,6 @@
 //! Router role: PREPARE / EXECUTE / DISCARD / SETTLE handling and route
 //! announcements, on the networks and endpoint of a wallet
-//! [`Node`](cassis_wallet::Node).
+//! [`Node`](cassis_node::Node).
 //!
 //! Every hop is journaled in the router's [`Db`] once EXECUTEd, and a
 //! settlement loop drives each to its end: claim the incoming HTLC once
@@ -34,11 +34,11 @@ use cassis_core::protocol::{
 use cassis_core::routing::{self, RouteAnnouncement};
 use cassis_core::transport::Handler;
 use cassis_core::{Bytes32, OperationId, unix_now};
-use cassis_wallet::Node;
-use cassis_wallet::node::{
+use cassis_node::Node;
+use cassis_node::node::{
     INLINE_WAIT, Outcome, PreimageReleaser, Released, Unverified, settle_outgoing, verify_incoming,
 };
-use cassis_wallet::stored::StoredFailReason;
+use cassis_node::stored::StoredFailReason;
 use iroh_base::PublicKey;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};

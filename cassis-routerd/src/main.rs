@@ -12,7 +12,7 @@
 //!
 //! ```text
 //! <data dir>/config.toml        keys, networks with their wallet keys, routes
-//! <data dir>/wallet.redb        the router's own payments (see `cassis_wallet::db`)
+//! <data dir>/wallet.redb        the router's own payments (see `cassis_node::db`)
 //! <data dir>/router.redb        routed hops (see `cassis_routerd::db`)
 //! <data dir>/<kind>/<variant>/  wallet of one network
 //! ```
@@ -39,9 +39,9 @@ mod networks;
 
 use admin::Admin;
 use cassis_admin::{RESTART_GRACE, Refresh, Server, reexec, shutdown_signal};
+use cassis_node::{DEFAULT_SETTLE_INTERVAL, Node, NodeConfig};
 use cassis_routerd::db::Db;
 use cassis_routerd::router::Router;
-use cassis_wallet::{DEFAULT_SETTLE_INTERVAL, Node, NodeConfig};
 use clap::Parser;
 use config::Config;
 use hyperb_cassis_wallet::{ConfigFile, WalletAdmin};
@@ -80,7 +80,7 @@ async fn run(cli: Cli) -> Result<(), String> {
     std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     let config = Config::load_or_create(&dir)?;
     let keys = config.keys()?;
-    let wallet = cassis_wallet::open_db(&dir)?;
+    let wallet = cassis_node::open_db(&dir)?;
     let path = dir.join("router.redb");
     let db = Arc::new(Db::open(&path).map_err(|e| format!("open {}: {e}", path.display()))?);
     let span = info_span!("node", node = "routerd");

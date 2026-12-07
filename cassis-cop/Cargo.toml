@@ -1,0 +1,20 @@
+[package]
+name = "cassis-cop"
+edition.workspace = true
+
+# The Cassis Order Protocol (https://cop.cassis.cash) over iroh, with no
+# UI: a client that keeps a server's page resolved for the host to draw,
+# and a portal that serves pages a host builds. Payments stay the host's:
+# invoices pass through as JSON.
+
+[dependencies]
+async-trait = { workspace = true }
+base64 = { workspace = true }
+cassis-core = { workspace = true, features = ["node"] }
+hypereffect = { workspace = true }
+iroh = { workspace = true }
+rand = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
+tracing = { workspace = true }

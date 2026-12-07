@@ -1,0 +1,22 @@
+# uniffi-bindgen-react-native config for a React Native wallet (minibits):
+# copy it to the root of the RN module. It only points at cassis-plugin;
+# no RN code lives in cassis. `ubrn checkout` clones cassis into
+# rust_modules/, then `ubrn build android|ios --and-generate`.
+#
+# The ubrn version must speak the uniffi version pinned in cassis's
+# workspace Cargo.toml (0.31 for ubrn 0.31.x).
+rust:
+  repo: https://github.com/andunieee/cassis
+  rev: <commit>
+  manifestPath: cassis-plugin/Cargo.toml
+
+# The money stays in the wallet (HtlcWallet), so there are no network
+# features to pick.
+android:
+  targets:
+    - arm64-v8a
+    - x86_64
+ios:
+  targets:
+    - aarch64-apple-ios
+    - aarch64-apple-ios-sim

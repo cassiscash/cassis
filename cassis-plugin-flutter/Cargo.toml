@@ -1,0 +1,22 @@
+[package]
+name = "cassis-plugin-flutter"
+edition.workspace = true
+
+# `cassis-plugin` for Flutter, through flutter_rust_bridge: uniffi's Dart
+# generator cannot await Dart callbacks yet, so this adapter turns Dart
+# closures into the plugin's hooks and listeners. Everything else is
+# cassis-plugin's. See README.md.
+
+[lib]
+crate-type = ["cdylib", "staticlib", "lib"]
+
+[dependencies]
+cassis-plugin = { workspace = true }
+# Pinned: the Dart package's `flutter_rust_bridge` must be the same
+# version, and the codegen too.
+flutter_rust_bridge = "=2.13.0"
+tokio = { workspace = true, features = ["sync"] }
+
+# The codegen expands the crate with `frb_expand` set.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(frb_expand)"] }

@@ -4,21 +4,21 @@ edition.workspace = true
 
 [features]
 default = ["arkade", "bitcoin", "cashu", "fedimint", "liquid", "rootstock", "citrea", "solana-wbtc", "starknet-wbtc"]
-arkade = ["cassis-networks/arkade", "cassis-wallet/arkade", "hyperb-cassis-wallet/arkade"]
-bitcoin = ["cassis-networks/bitcoin", "cassis-wallet/bitcoin", "hyperb-cassis-wallet/bitcoin"]
-cashu = ["cassis-networks/cashu", "cassis-wallet/cashu", "hyperb-cassis-wallet/cashu"]
-fedimint = ["cassis-networks/fedimint", "cassis-wallet/fedimint", "hyperb-cassis-wallet/fedimint"]
-liquid = ["cassis-networks/liquid", "cassis-wallet/liquid", "hyperb-cassis-wallet/liquid"]
-rootstock = ["cassis-networks/rootstock", "cassis-wallet/rootstock", "hyperb-cassis-wallet/rootstock"]
-citrea = ["cassis-networks/citrea", "cassis-wallet/citrea", "hyperb-cassis-wallet/citrea"]
-solana-wbtc = ["cassis-networks/solana-wbtc", "cassis-wallet/solana-wbtc", "hyperb-cassis-wallet/solana-wbtc"]
-starknet-wbtc = ["cassis-networks/starknet-wbtc", "cassis-wallet/starknet-wbtc", "hyperb-cassis-wallet/starknet-wbtc"]
+arkade = ["cassis-networks/arkade", "hyperb-cassis-wallet/arkade"]
+bitcoin = ["cassis-networks/bitcoin", "hyperb-cassis-wallet/bitcoin"]
+cashu = ["cassis-networks/cashu", "hyperb-cassis-wallet/cashu"]
+fedimint = ["cassis-networks/fedimint", "hyperb-cassis-wallet/fedimint"]
+liquid = ["cassis-networks/liquid", "hyperb-cassis-wallet/liquid"]
+rootstock = ["cassis-networks/rootstock", "hyperb-cassis-wallet/rootstock"]
+citrea = ["cassis-networks/citrea", "hyperb-cassis-wallet/citrea"]
+solana-wbtc = ["cassis-networks/solana-wbtc", "hyperb-cassis-wallet/solana-wbtc"]
+starknet-wbtc = ["cassis-networks/starknet-wbtc", "hyperb-cassis-wallet/starknet-wbtc"]
 
 [dependencies]
 cassis-admin = { workspace = true }
 cassis-core = { workspace = true, features = ["node"] }
 cassis-networks = { workspace = true }
-cassis-wallet = { workspace = true }
+cassis-node = { workspace = true }
 hyperb-cassis-wallet = { workspace = true }
 clap = { workspace = true }
 futures = { workspace = true }

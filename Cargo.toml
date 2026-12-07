@@ -1,6 +1,8 @@
 [workspace]
 members = [
   "cassis-core",
+  "cassis-node",
+  "cassis-cop",
   "networks/cassis-cashu",
   "networks/cassis-fedimint",
   "networks/cassis-arkade",
@@ -20,6 +22,8 @@ members = [
   "cassis-preimage-server",
   "cassis-gateway",
   "cassis-wasm",
+  "cassis-plugin",
+  "cassis-plugin-flutter",
   "hyperb-cassis-wallet",
 ]
 resolver = "2"
@@ -44,7 +48,7 @@ clap = { version = "4.6.9", features = ["derive"] }
 futures = "0.3.34"
 fs2 = "0.4.3"
 hmac = "0.12.1"
-hypereffect = "0.7.0"
+hypereffect = "0.8.0"
 iroh = "1.0.3"
 iroh-base = { version = "1.0.3", default-features = false, features = ["key"] }
 lightning-invoice = { version = "0.33.3", features = ["std"] }
@@ -74,6 +78,10 @@ toml_edit = "0.22.27"
 tokio-tungstenite = { version = "0.26.2", features = ["rustls-tls-webpki-roots"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
+# Pinned to what uniffi-bindgen-react-native supports (it lags uniffi
+# releases): cassis-plugin's scaffolding must match the bindgen of every
+# host, ubrn included. Bump together with ubrn.
+uniffi = "=0.31.2"
 
 alloy = { version = "2.6.1", default-features = false, features = [
   "std",
@@ -118,6 +126,9 @@ fedimint-rocksdb = { git = "https://github.com/fedimint/fedimint", rev = "cf55fd
 
 cassis-core = { path = "cassis-core", default-features = false }
 cassis-admin = { path = "cassis-admin" }
+cassis-node = { path = "cassis-node" }
+cassis-cop = { path = "cassis-cop" }
+cassis-plugin = { path = "cassis-plugin", default-features = false }
 cassis-wallet = { path = "cassis-wallet", default-features = false }
 cassis-networks = { path = "cassis-networks" }
 cassis-cashu = { path = "networks/cassis-cashu" }
