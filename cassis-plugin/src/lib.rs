@@ -25,6 +25,7 @@
 mod cassis;
 mod error;
 mod events;
+mod log;
 mod order;
 mod portal;
 mod types;
@@ -35,6 +36,7 @@ pub use async_trait::async_trait;
 pub use cassis::{Cassis, CassisConfig, CassisInfo, test_nostr_relays};
 pub use error::CassisError;
 pub use events::CassisListener;
+pub use log::{LogLevel, LogListener, set_logger};
 pub use order::{OrderListener, OrderMode, OrderSession, PaymentOffer};
 pub use portal::{PortalAction, PortalHello, PortalListener, PortalMetadata, PortalSession};
 pub use types::*;

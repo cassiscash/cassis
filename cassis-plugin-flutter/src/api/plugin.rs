@@ -37,6 +37,14 @@ impl CassisPlugin {
         Cassis::new(config).map(Self)
     }
 
+    /// The plugin itself, for the host's own Rust crates: those whose
+    /// wallets implement `HtlcWallet` in Rust register them with
+    /// `add_wallet` on it, Dart passing them this `CassisPlugin`.
+    #[frb(ignore)]
+    pub fn cassis(&self) -> &Arc<Cassis> {
+        &self.0
+    }
+
     /// Where payments are reported; replaces the one set before.
     pub async fn set_listener(
         &self,
