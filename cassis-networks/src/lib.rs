@@ -22,6 +22,8 @@ pub use cassis_cashu as cashu;
 pub use cassis_citrea as citrea;
 #[cfg(feature = "fedimint")]
 pub use cassis_fedimint as fedimint;
+#[cfg(feature = "licash")]
+pub use cassis_licash as licash;
 #[cfg(feature = "liquid")]
 pub use cassis_liquid as liquid;
 #[cfg(feature = "lightning")]
@@ -106,6 +108,7 @@ pub fn built(kind: &str) -> bool {
         "cashu" => cfg!(feature = "cashu"),
         "citrea" => cfg!(feature = "citrea"),
         "fedimint" => cfg!(feature = "fedimint"),
+        "licash" => cfg!(feature = "licash"),
         "liquid" => cfg!(feature = "liquid"),
         "lnd" => cfg!(feature = "lightning"),
         "rootstock" => cfg!(feature = "rootstock"),
@@ -203,6 +206,11 @@ pub async fn open_wallet(
         "fedimint" => with_wallet(
             cassis_fedimint::FedimintAdapter::open(network.clone(), mnemonic, dir, span).await?,
             Wallet::Fedimint,
+        ),
+        #[cfg(feature = "licash")]
+        "licash" => with_wallet(
+            cassis_licash::LicashAdapter::open(network.clone(), mnemonic, dir, span).await?,
+            Wallet::Licash,
         ),
         #[cfg(any(
             feature = "lightning",

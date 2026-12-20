@@ -24,7 +24,6 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashSet};
 use std::time::Duration;
 // The real `tokio` on native targets and a JS shim on wasm32.
-use tokio_with_wasm::alias as tokio;
 
 /// Nostr event kind of route announcements.
 pub const ROUTE_ANNOUNCEMENT_KIND: u16 = 35515;
@@ -157,7 +156,7 @@ impl RouteAnnouncement {
     /// The `name` in the node's kind-0 metadata, if it published one.
     pub async fn name(&self) -> Option<String> {
         let pool = ritualistic::Network::new();
-        let profile = tokio::time::timeout(
+        let profile = crate::rt::timeout(
             FETCH_TIMEOUT,
             ritualistic::Profile::from_metadata_fetch(&pool, self.node_pubkey),
         )
@@ -323,7 +322,7 @@ pub async fn fetch_announcements(relays: &[String]) -> Result<Vec<RouteAnnouncem
         ..Default::default()
     };
     let pool = ritualistic::Network::new();
-    let events = tokio::time::timeout(
+    let events = crate::rt::timeout(
         FETCH_TIMEOUT,
         pool.query(relays, filter, SubscriptionOptions::default()),
     )
@@ -399,7 +398,7 @@ pub async fn fetch_published(relay: &str, router: XOnlyPubKey) -> Result<Vec<Pub
         ..Default::default()
     };
     let pool = ritualistic::Network::new();
-    let events = tokio::time::timeout(
+    let events = crate::rt::timeout(
         FETCH_TIMEOUT,
         pool.query([relay], filter, SubscriptionOptions::default()),
     )

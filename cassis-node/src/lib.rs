@@ -18,6 +18,8 @@ pub mod node;
 pub mod stored;
 
 pub use node::{DEFAULT_SETTLE_INTERVAL, Node, NodeConfig};
+/// What [`open_db_on`] keeps the database on.
+pub use orangedb::redb::StorageBackend;
 
 use db::Db;
 use std::path::Path;
@@ -36,4 +38,15 @@ pub fn open_db(dir: &Path) -> Result<Arc<Db>, String> {
             .map_err(|e| format!("restrict {}: {e}", path.display()))?;
     }
     Ok(Arc::new(db))
+}
+
+/// The database of the node kept on `backend`, for hosts with no file
+/// system of their own, as browsers.
+pub fn open_db_on(backend: impl StorageBackend) -> Result<Arc<Db>, String> {
+    let redb = orangedb::redb::Database::builder()
+        .create_with_backend(backend)
+        .map_err(|e| format!("open the database: {e}"))?;
+    Ok(Arc::new(
+        Db::from_redb(redb).map_err(|e| format!("open the database: {e}"))?,
+    ))
 }

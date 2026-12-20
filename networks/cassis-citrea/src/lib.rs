@@ -420,9 +420,9 @@ impl CitreaAdapter {
             .map_err(|e| format!("invalid citrea key: {e}"))?;
         let address = signer.address();
         let claim_pubkey = PubKey::from_bytes(
-            secp256k1::SecretKey::from_byte_array(secret)
+            secp256k1::SecretKey::from_secret_bytes(secret)
                 .map_err(|e| format!("invalid citrea key: {e}"))?
-                .public_key(&secp256k1::Secp256k1::signing_only())
+                .public_key()
                 .serialize(),
         )
         .map_err(|e| format!("invalid citrea public key: {e}"))?;

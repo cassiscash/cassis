@@ -16,11 +16,9 @@ pub enum Outcome {
 
 impl Node {
     pub(super) async fn settle_loop(self, interval: Duration) {
-        let mut ticker = tokio::time::interval(interval);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            ticker.tick().await;
             self.settle_once().await;
+            cassis_core::rt::sleep(interval).await;
         }
     }
 

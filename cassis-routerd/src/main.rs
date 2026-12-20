@@ -23,6 +23,7 @@
     feature = "bitcoin",
     feature = "cashu",
     feature = "fedimint",
+    feature = "licash",
     feature = "lightning",
     feature = "liquid",
     feature = "rootstock",

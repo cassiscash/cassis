@@ -20,7 +20,7 @@ use cassis_core::routing::{DEFAULT_NOSTR_RELAYS, TEST_NOSTR_RELAYS};
 use cassis_core::{unix_now, wallet_api};
 use cassis_node::db::{self, Db};
 use cassis_node::node::DEFAULT_MAX_ROUTES;
-use cassis_node::{DEFAULT_SETTLE_INTERVAL, open_db};
+use cassis_node::{DEFAULT_SETTLE_INTERVAL, open_db, open_db_on};
 use iroh::PublicKey;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -130,23 +130,31 @@ pub struct Cassis {
     lifecycle: tokio::sync::Mutex<Lifecycle>,
 }
 
-#[cfg_attr(feature = "uniffi", uniffi::export(async_runtime = "tokio"))]
+/// For Rust hosts.
 impl Cassis {
-    /// Open (or create) the data directory. Nothing runs until
-    /// [`Cassis::start`].
-    #[cfg_attr(feature = "uniffi", uniffi::constructor)]
-    pub fn new(config: CassisConfig) -> Result<Arc<Self>, CassisError> {
+    /// [`Cassis::new`] with the database on `backend` instead of a data
+    /// directory, for hosts with no file system of their own, as a web
+    /// wallet on the browser's. Keep it across restarts, for one seed
+    /// phrase only: payments in flight are settled from it.
+    pub fn with_storage(
+        mnemonic: &str,
+        nostr_relays: Vec<String>,
+        backend: impl cassis_node::StorageBackend,
+    ) -> Result<Arc<Self>, CassisError> {
+        let keys = NodeKeys::from_mnemonic(mnemonic.trim()).map_err(CassisError::invalid)?;
+        let db = open_db_on(backend).map_err(CassisError::storage)?;
+        Ok(Self::opened(keys, db, nostr_relays))
+    }
+
+    fn opened(keys: NodeKeys, db: Arc<Db>, nostr_relays: Vec<String>) -> Arc<Self> {
+        #[cfg(not(target_arch = "wasm32"))]
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let keys = NodeKeys::from_mnemonic(config.mnemonic.trim()).map_err(CassisError::invalid)?;
-        let dir = PathBuf::from(&config.data_dir);
-        claim_dir(&dir, &keys)?;
-        let db = open_db(&dir).map_err(CassisError::storage)?;
-        let relays = if config.nostr_relays.is_empty() {
+        let relays = if nostr_relays.is_empty() {
             DEFAULT_NOSTR_RELAYS.iter().map(|r| r.to_string()).collect()
         } else {
-            config.nostr_relays
+            nostr_relays
         };
-        Ok(Arc::new(Self {
+        Arc::new(Self {
             inner: Arc::new(Inner {
                 keys,
                 db,
@@ -157,7 +165,21 @@ impl Cassis {
             }),
             portal: Default::default(),
             lifecycle: Default::default(),
-        }))
+        })
+    }
+}
+
+#[cfg_attr(feature = "uniffi", uniffi::export(async_runtime = "tokio"))]
+impl Cassis {
+    /// Open (or create) the data directory. Nothing runs until
+    /// [`Cassis::start`].
+    #[cfg_attr(feature = "uniffi", uniffi::constructor)]
+    pub fn new(config: CassisConfig) -> Result<Arc<Self>, CassisError> {
+        let keys = NodeKeys::from_mnemonic(config.mnemonic.trim()).map_err(CassisError::invalid)?;
+        let dir = PathBuf::from(&config.data_dir);
+        claim_dir(&dir, &keys)?;
+        let db = open_db(&dir).map_err(CassisError::storage)?;
+        Ok(Self::opened(keys, db, config.nostr_relays))
     }
 
     /// Where payments are reported; replaces the one set before.

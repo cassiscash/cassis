@@ -1,0 +1,14 @@
+[package]
+name = "cassis-licash"
+edition.workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+cassis-core = { workspace = true }
+licash = { workspace = true }
+licash-api = { workspace = true }
+licash-wallet = { workspace = true }
+reqwest = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tracing = { workspace = true }

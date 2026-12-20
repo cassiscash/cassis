@@ -1,5 +1,6 @@
 //! The lines of a flow, as they arrive, within bounds.
 
+use cassis_core::rt::{self, Task};
 use iroh::endpoint::RecvStream;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
@@ -70,12 +71,9 @@ const CLOSE_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 pub(crate) fn spawn_writer(
     mut stream: iroh::endpoint::SendStream,
     connection: iroh::endpoint::Connection,
-) -> (
-    tokio::sync::mpsc::UnboundedSender<Out>,
-    tokio::task::AbortHandle,
-) {
+) -> (tokio::sync::mpsc::UnboundedSender<Out>, Task) {
     let (sender, mut queue) = tokio::sync::mpsc::unbounded_channel::<Out>();
-    let task = tokio::spawn(async move {
+    let task = rt::spawn(async move {
         while let Some(Out::Line(line)) = queue.recv().await {
             let line = format!("{}\n", line.trim_end());
             if stream.write_all(line.as_bytes()).await.is_err() {
@@ -83,9 +81,9 @@ pub(crate) fn spawn_writer(
             }
         }
         if stream.finish().is_ok() {
-            let _ = tokio::time::timeout(CLOSE_GRACE, stream.stopped()).await;
+            let _ = rt::timeout(CLOSE_GRACE, stream.stopped()).await;
         }
         connection.close(0u32.into(), b"done");
     });
-    (sender, task.abort_handle())
+    (sender, task)
 }

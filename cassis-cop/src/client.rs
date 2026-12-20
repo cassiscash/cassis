@@ -3,6 +3,7 @@
 
 use crate::lines::{Lines, Out, spawn_writer};
 use crate::{ALPN, CopUri, SESSION_NOT_FOUND};
+use cassis_core::rt::{self, Task};
 use hypereffect::client::{Changes, Client, ResolvedTree};
 use hypereffect::message::parse_line;
 use hypereffect::{Metadata, Value, json};
@@ -12,7 +13,6 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{Notify, mpsc};
-use tokio::task::AbortHandle;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -139,7 +139,7 @@ pub struct OrderFlow {
     session: String,
     shared: Arc<Shared>,
     connection: Connection,
-    tasks: [AbortHandle; 3],
+    tasks: [Task; 3],
 }
 
 impl OrderFlow {
@@ -164,7 +164,7 @@ impl OrderFlow {
                 RelayUrl::from_str(relay).map_err(|e| format!("relay {relay}: {e}"))?,
             );
         }
-        let connection = tokio::time::timeout(CONNECT_TIMEOUT, endpoint.connect(addr, ALPN))
+        let connection = rt::timeout(CONNECT_TIMEOUT, endpoint.connect(addr, ALPN))
             .await
             .map_err(|_| "the server did not answer in time".to_string())?
             .map_err(|e| format!("connect: {e:#}"))?;
@@ -197,7 +197,7 @@ impl OrderFlow {
         // Reading is not cancel safe, so it has a task of its own that
         // hands the lines to the one that acts on them.
         let (lines_tx, mut lines) = mpsc::unbounded_channel::<Result<String, String>>();
-        let reader = tokio::spawn(async move {
+        let reader = rt::spawn(async move {
             let mut incoming = Lines::new(receive);
             loop {
                 match incoming.next().await {
@@ -216,7 +216,7 @@ impl OrderFlow {
         });
         let events = {
             let shared = shared.clone();
-            tokio::spawn(async move {
+            rt::spawn(async move {
                 let mut failure = None;
                 loop {
                     tokio::select! {
@@ -262,7 +262,7 @@ impl OrderFlow {
             session,
             shared,
             connection,
-            tasks: [writer, reader.abort_handle(), events.abort_handle()],
+            tasks: [writer, reader, events],
         })
     }
 

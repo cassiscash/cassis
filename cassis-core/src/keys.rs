@@ -102,7 +102,7 @@ impl NodeKeys {
 fn scalar(seed: &[u8; 64], label: &[u8]) -> [u8; 32] {
     (0u32..)
         .map(|counter| hmac(seed, label, Some(counter)))
-        .find(|candidate| secp256k1::SecretKey::from_byte_array(*candidate).is_ok())
+        .find(|candidate| secp256k1::SecretKey::from_secret_bytes(*candidate).is_ok())
         .expect("a valid scalar turns up with overwhelming probability")
 }
 
@@ -130,20 +130,19 @@ pub fn parse_wallet_mnemonic(mnemonic: &str) -> Result<Mnemonic, SeedError> {
 /// The key at `path` below the BIP32 master key of `seed` (the BIP39
 /// seed of a mnemonic). Indexes from [`HARDENED`] up are hardened.
 pub fn bip32_key(seed: &[u8; 64], path: &[u32]) -> Result<[u8; 32], SeedError> {
-    let secp = secp256k1::Secp256k1::signing_only();
     let mut mac = HmacSha512::new_from_slice(b"Bitcoin seed").expect("hmac accepts any key length");
     mac.update(seed);
     let node = mac.finalize().into_bytes();
-    let mut key = secp256k1::SecretKey::from_byte_array(node[..32].try_into().expect("32 bytes"))
+    let mut key = secp256k1::SecretKey::from_secret_bytes(node[..32].try_into().expect("32 bytes"))
         .map_err(|_| SeedError::InvalidDerivation)?;
     let mut chain_code: [u8; 32] = node[32..].try_into().expect("32 bytes");
     for index in path {
         let mut mac = HmacSha512::new_from_slice(&chain_code).expect("hmac accepts any key length");
         if *index >= HARDENED {
             mac.update(&[0]);
-            mac.update(&key.secret_bytes());
+            mac.update(&key.to_secret_bytes());
         } else {
-            mac.update(&key.public_key(&secp).serialize());
+            mac.update(&key.public_key().serialize());
         }
         mac.update(&index.to_be_bytes());
         let node = mac.finalize().into_bytes();
@@ -154,7 +153,7 @@ pub fn bip32_key(seed: &[u8; 64], path: &[u32]) -> Result<[u8; 32], SeedError> {
             .map_err(|_| SeedError::InvalidDerivation)?;
         chain_code = node[32..].try_into().expect("32 bytes");
     }
-    Ok(key.secret_bytes())
+    Ok(key.to_secret_bytes())
 }
 
 /// First hardened BIP32 index.
@@ -268,14 +267,13 @@ mod tests {
     fn bip86_matches_the_test_vector() {
         let seed = Mnemonic::parse(MNEMONIC).unwrap().to_seed("");
         let key = bip86_key(&seed, true).unwrap();
-        let secp = secp256k1::Secp256k1::signing_only();
-        let public = secp256k1::SecretKey::from_byte_array(key)
+        let public = secp256k1::SecretKey::from_secret_bytes(key)
             .unwrap()
-            .public_key(&secp)
+            .public_key()
             .x_only_public_key()
             .0;
         assert_eq!(
-            lowercase_hex::encode(public.serialize()),
+            lowercase_hex::encode(public.to_byte_array()),
             "cc8a4bc64d897bddc5fbc2f670f7a8ba0b386779106cf1223c6fc5d7cd6fc115"
         );
     }

@@ -11,6 +11,7 @@ bitcoin = ["dep:cassis-bitcoin"]
 cashu = ["dep:cassis-cashu"]
 citrea = ["dep:cassis-citrea"]
 fedimint = ["dep:cassis-fedimint"]
+licash = ["dep:cassis-licash"]
 lightning = ["dep:cassis-lnd"]
 liquid = ["dep:cassis-liquid"]
 rootstock = ["dep:cassis-rootstock"]
@@ -28,6 +29,7 @@ cassis-bitcoin = { workspace = true, optional = true }
 cassis-cashu = { workspace = true, optional = true }
 cassis-citrea = { workspace = true, optional = true }
 cassis-fedimint = { workspace = true, optional = true }
+cassis-licash = { workspace = true, optional = true }
 cassis-liquid = { workspace = true, optional = true }
 cassis-lnd = { workspace = true, optional = true }
 cassis-rootstock = { workspace = true, optional = true }

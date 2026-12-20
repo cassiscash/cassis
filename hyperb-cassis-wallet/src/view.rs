@@ -731,6 +731,9 @@ fn new_network(kinds: &[config::Kind]) -> Node {
             "cashu" => {
                 vec![field(el("mint"), "Mint URL", &d("mint")).placeholder("https://mint.example")]
             }
+            "licash" => {
+                vec![field(el("mint"), "Hub URL", &d("mint")).placeholder("https://hub.example")]
+            }
             "fedimint" => {
                 vec![field(el("invite"), "Invite code", &d("invite")).placeholder("fed1…")]
             }

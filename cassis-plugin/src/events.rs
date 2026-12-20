@@ -97,7 +97,7 @@ pub(crate) async fn watch(db: Arc<Db>, listener: Listener) {
         }
     };
     loop {
-        tokio::time::sleep(WATCH_INTERVAL).await;
+        cassis_core::rt::sleep(WATCH_INTERVAL).await;
         let now = match look(&db) {
             Ok(now) => now,
             Err(error) => {

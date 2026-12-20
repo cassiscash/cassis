@@ -30,6 +30,8 @@ pub enum Wallet {
     Citrea(Arc<cassis_citrea::CitreaAdapter>),
     #[cfg(feature = "fedimint")]
     Fedimint(Arc<cassis_fedimint::FedimintAdapter>),
+    #[cfg(feature = "licash")]
+    Licash(Arc<cassis_licash::LicashAdapter>),
     #[cfg(feature = "liquid")]
     Liquid(Arc<cassis_liquid::LiquidAdapter>),
     #[cfg(feature = "lightning")]
@@ -202,6 +204,13 @@ impl Wallet {
                 deposit: Some("Peg-in address"),
                 ..Can::default()
             },
+            #[cfg(feature = "licash")]
+            Wallet::Licash(_) => Can {
+                issue: Some("Licash bearer note"),
+                redeem: Some("Licash bearer note"),
+                note: Some("Notes at the licash hub, which holds the money."),
+                ..Can::default()
+            },
             #[cfg(feature = "liquid")]
             Wallet::Liquid(_) => Can {
                 send: Some("Liquid address"),
@@ -282,6 +291,20 @@ impl Wallet {
             Wallet::Cashu(ref w) => spendable(w.balance_msat()?),
             #[cfg(feature = "fedimint")]
             Wallet::Fedimint(ref w) => spendable(w.balance_msat().await?),
+            #[cfg(feature = "licash")]
+            Wallet::Licash(ref w) => {
+                let (spendable, pending) = w.balance()?;
+                vec![
+                    Balance {
+                        label: "Spendable",
+                        msat: spendable,
+                    },
+                    Balance {
+                        label: "Locked or in flight",
+                        msat: pending,
+                    },
+                ]
+            }
             #[cfg(feature = "liquid")]
             Wallet::Liquid(ref w) => spendable(w.balance_msat().await.map_err(|e| e.to_string())?),
             #[cfg(feature = "lightning")]
@@ -337,6 +360,8 @@ impl Wallet {
             Wallet::Cashu(_) => Vec::new(),
             #[cfg(feature = "fedimint")]
             Wallet::Fedimint(_) => Vec::new(),
+            #[cfg(feature = "licash")]
+            Wallet::Licash(_) => Vec::new(),
             #[cfg(feature = "liquid")]
             Wallet::Liquid(ref w) => vec![address(
                 "Liquid",
@@ -471,6 +496,19 @@ impl Wallet {
                                 Ok("Deposit received".to_string())
                             }),
                     )
+                }
+                _ => unsupported(),
+            },
+            #[cfg(feature = "licash")]
+            (Wallet::Licash(w), op) => match op {
+                Op::Issue { amount_sat } => Ok(Done::said(format!(
+                    "Took {} out as a bearer note",
+                    sats(amount_sat)
+                ))
+                .with("Licash bearer note", w.make_bearer(msat(amount_sat)).await?)),
+                Op::Redeem { token } => {
+                    let received = w.take_bearer(&token).await?;
+                    Ok(Done::said(format!("Received {received} msat")))
                 }
                 _ => unsupported(),
             },

@@ -1108,7 +1108,7 @@ impl Node {
             if unix_now() >= deadline {
                 return Err("still pending at its deadline".into());
             }
-            tokio::time::sleep(POLL_INTERVAL).await;
+            cassis_core::rt::sleep(POLL_INTERVAL).await;
         }
     }
 

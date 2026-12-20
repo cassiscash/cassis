@@ -439,9 +439,9 @@ impl RootstockAdapter {
             .map_err(|e| format!("invalid rootstock key: {e}"))?;
         let address = signer.address();
         let claim_pubkey = PubKey::from_bytes(
-            secp256k1::SecretKey::from_byte_array(secret)
+            secp256k1::SecretKey::from_secret_bytes(secret)
                 .map_err(|e| format!("invalid rootstock key: {e}"))?
-                .public_key(&secp256k1::Secp256k1::signing_only())
+                .public_key()
                 .serialize(),
         )
         .map_err(|e| format!("invalid rootstock public key: {e}"))?;
@@ -791,13 +791,8 @@ mod tests {
         let mainnet = account_key(&NetworkId("rootstock".into()), &mnemonic).unwrap();
         let testnet = account_key(&NetworkId("rootstock::testnet".into()), &mnemonic).unwrap();
         assert_ne!(mainnet, testnet);
-        let secret = secp256k1::SecretKey::from_byte_array(mainnet).unwrap();
-        let public = PubKey::from_bytes(
-            secret
-                .public_key(&secp256k1::Secp256k1::signing_only())
-                .serialize(),
-        )
-        .unwrap();
+        let secret = secp256k1::SecretKey::from_secret_bytes(mainnet).unwrap();
+        let public = PubKey::from_bytes(secret.public_key().serialize()).unwrap();
         assert_eq!(
             evm_address_from_pubkey(&public),
             address_from_sk(mainnet).unwrap()

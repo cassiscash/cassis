@@ -13,6 +13,9 @@
 //! [networks."cashu::mint.example"]
 //! mnemonic = "twelve words ..."    # wallet on this network, 12 or 24 words, written when added
 //!
+//! [networks."licash::hub.example"]  # a licash hub: its wallet follows the hub's chain
+//! mnemonic = "twelve words ..."
+//!
 //! [networks.lightning]
 //! mnemonic = "twelve words ..."
 //! lnd = { rest_url = "https://127.0.0.1:8080", tls_cert_path = "...", macaroon_path = "..." }

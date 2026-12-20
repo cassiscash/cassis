@@ -22,6 +22,7 @@ const OUR_CRATES: &[&str] = &[
     "cassis_bitcoin",
     "cassis_cashu",
     "cassis_fedimint",
+    "cassis_licash",
     "cassis_liquid",
     "cassis_lnd",
     "cassis_rootstock",

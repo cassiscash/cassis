@@ -10,8 +10,10 @@ One crate for every host: React Native through uniffi-bindgen-react-native,
 Kotlin, Swift and Python through uniffi, Flutter through
 `cassis-plugin-flutter` (flutter_rust_bridge), and Rust directly, with the
 same API (`default-features = false` drops uniffi). Rust hosts may also use
-`cassis-node` and `cassis-cop` directly. Browsers keep `cassis-wasm`; both
-share their invoice checks through `cassis_core::wallet_api`.
+`cassis-node` and `cassis-cop` directly. Rust wallets compiled for the
+browser (`wasm32-unknown-unknown`) embed it too, with their own storage;
+wallets written in JavaScript keep `cassis-wasm`. Both share their invoice
+checks through `cassis_core::wallet_api`.
 
 ## What it exposes
 
@@ -21,6 +23,8 @@ share their invoice checks through `cassis_core::wallet_api`.
   Lifecycle is explicit: `start`, `suspend` (closes the iroh endpoints, as
   mobile hosts must when backgrounded), `resume`, `shutdown`. Then
   `create_invoice`, `find_route`, `pay`, `sync`, `payments`, `invoices`.
+  Rust hosts without a file system open it with `Cassis::with_storage`,
+  the database on a `StorageBackend` of their own (redb's).
 - `HtlcWallet` — the hooks a wallet implements on each network it pays and
   is paid on, registered with `add_wallet("cashu::mint.example", ...)`:
   - receiving: `receive_target` (a claim key, or a hold invoice),
@@ -62,6 +66,16 @@ them together.
 - **React Native** (minibits): a ubrn module whose `ubrn.config.yaml` points
   at this crate; see `hosts/react-native/ubrn.config.yaml`.
 - **Flutter** (Bull Bitcoin): `cassis-plugin-flutter`.
+- **Web wallets in Rust** (the licash web wallet): a dependency with
+  `default-features = false`, built for `wasm32-unknown-unknown` in a Web
+  Worker. The node's tasks and timers run over the browser's event loop
+  (`tokio_with_wasm`), iroh reaches peers through relays only, and the
+  database is a `StorageBackend` on the origin's private file system:
+
+  ```sh
+  cargo check -p cassis-plugin --no-default-features --target wasm32-unknown-unknown
+  ```
+
 - **Android / iOS / Python**: bindings from the `uniffi-bindgen` built here,
   so its version matches:
 
@@ -75,9 +89,8 @@ them together.
 
 ## Not yet
 
-- A store the host provides (its own database) instead of the data
-  directory: the node keeps its records behind `cassis-node`'s `Db`, which
-  would need a trait first.
+- A store the host provides through the bindings: `Cassis::with_storage`
+  is for Rust hosts only.
 - Web addresses as order portals (an HTTPS page's `<link rel="cassis-order">`):
   hosts fetch the page and pass the `cop://` URI.
 - File controls on portal pages; portals reachable only over Tor.

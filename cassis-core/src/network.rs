@@ -9,7 +9,9 @@
 //! node (see `cassis-wallet`).
 
 use crate::offline::GatewayDestination;
-use crate::primitives::{Bytes32, Ed25519PubKey, PubKey, StarknetAddress, XOnlyPubKey};
+use crate::primitives::{
+    Bytes32, Ed25519PubKey, LicashAddress, PubKey, StarknetAddress, XOnlyPubKey,
+};
 use async_trait::async_trait;
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
@@ -34,6 +36,7 @@ use std::time::Duration;
 /// * `solana-wbtc` — WBTC on Solana
 /// * `lightning`, or `lightning::signet`, `lightning::mutinynet`,
 ///   `lightning::regtest` — Lightning on a test chain
+/// * `licash::<host[:port]>` — a licash hub, addressed like a cashu mint
 ///
 /// The same string is used on the wire, in route announcements and on
 /// the command line.
@@ -56,6 +59,18 @@ impl NetworkId {
                 if host.contains("://") {
                     return Err(
                         "network 'cashu' must not include a scheme; use cashu::<host>".to_string(),
+                    );
+                }
+                return Ok(Self(spec.to_string()));
+            }
+            "licash" => {
+                let host = param
+                    .filter(|host| !host.is_empty())
+                    .ok_or("network 'licash' requires a hub host, e.g. licash::hub.example.com")?;
+                if host.contains("://") {
+                    return Err(
+                        "network 'licash' must not include a scheme; use licash::<host>"
+                            .to_string(),
                     );
                 }
                 return Ok(Self(spec.to_string()));
@@ -108,7 +123,7 @@ impl NetworkId {
     }
 
     /// `https://<param>` for a network addressed by host (a cashu mint,
-    /// an arkade operator), `http` for loopback hosts.
+    /// an arkade operator, a licash hub), `http` for loopback hosts.
     pub fn host_url(&self) -> Result<String, String> {
         let host = self
             .param()
@@ -137,6 +152,9 @@ impl NetworkId {
             // Contracts expire after a number of bitcoin blocks, which
             // can come early: about four blocks of margin.
             "fedimint" => 40 * MINUTE,
+            // Locks expire at a bitcoin height, and the payee's wallet
+            // reveals nothing within a few blocks of it.
+            "licash" => 40 * MINUTE,
             // An offchain claim co-signed by the operator, timed by the
             // chain tip's time.
             "arkade" => 20 * MINUTE,
@@ -173,7 +191,7 @@ impl NetworkId {
             "cashu" => MINUTE,
             // The expiry is rounded up to bitcoin blocks, which can come
             // late.
-            "fedimint" => 60 * MINUTE,
+            "fedimint" | "licash" => 60 * MINUTE,
             // The operator holds the refund against the chain tip's
             // time, which waits for the next block.
             "arkade" => 60 * MINUTE,
@@ -212,6 +230,8 @@ impl NetworkId {
             "cashu" => 2,
             // The federation's consensus and ecash issuance.
             "fedimint" => 10,
+            // The hub certifies a lock in one request.
+            "licash" => 3,
             // An offchain claim co-signed by the operator, often batched.
             "arkade" => 15,
             // The lockup must confirm before the receiver relies on it.
@@ -248,7 +268,7 @@ impl NetworkId {
             "citrea" => 10 * SAT,
             "starknet-wbtc" | "solana-wbtc" => 25 * SAT,
             "lightning" => 2 * SAT,
-            "cashu" => SAT,
+            "cashu" | "licash" => SAT,
             _ => 0,
         }
     }
@@ -263,6 +283,7 @@ impl NetworkId {
             "rootstock" => 50 * SAT,
             "citrea" => 10 * SAT,
             "starknet-wbtc" | "solana-wbtc" => 25 * SAT,
+            "licash" => SAT,
             _ => 0,
         }
     }
@@ -354,6 +375,10 @@ pub enum InvoiceTarget<L = String> {
         network: NetworkId,
         target: Ed25519PubKey,
     },
+    Licash {
+        network: NetworkId,
+        target: LicashAddress,
+    },
 }
 
 /// What an [`InvoiceTarget::Lightning`] carries.
@@ -411,6 +436,11 @@ impl<L: LightningTarget> InvoiceTarget<L> {
                 .parse::<StarknetAddress>()
                 .map_err(|e| format!("{network} pays to a Starknet address: {e}"))
         };
+        let licash = || {
+            target
+                .parse::<LicashAddress>()
+                .map_err(|e| format!("{network} pays to a licash address: {e}"))
+        };
         Ok(match network.kind() {
             "cashu" => Self::Cashu {
                 target: x_only()?,
@@ -448,6 +478,10 @@ impl<L: LightningTarget> InvoiceTarget<L> {
                 target: ed25519()?,
                 network,
             },
+            "licash" => Self::Licash {
+                target: licash()?,
+                network,
+            },
             "lightning" => Self::Lightning {
                 invoice: L::from_invoice(&network, target.to_string())?,
                 network,
@@ -468,6 +502,7 @@ impl<L: LightningTarget> InvoiceTarget<L> {
             | Self::Citrea { target, .. } => target.to_hex(),
             Self::StarknetWbtc { target, .. } => target.to_string(),
             Self::SolanaWbtc { target, .. } => target.to_string(),
+            Self::Licash { target, .. } => target.to_string(),
             Self::Lightning { invoice, .. } => invoice.invoice().to_string(),
         }
     }
@@ -485,6 +520,7 @@ impl<L> InvoiceTarget<L> {
             | Self::Citrea { network, .. }
             | Self::StarknetWbtc { network, .. }
             | Self::SolanaWbtc { network, .. }
+            | Self::Licash { network, .. }
             | Self::Lightning { network, .. } => network,
         }
     }
@@ -506,6 +542,7 @@ impl<L> InvoiceTarget<L> {
                 InvoiceTarget::StarknetWbtc { network, target }
             }
             Self::SolanaWbtc { network, target } => InvoiceTarget::SolanaWbtc { network, target },
+            Self::Licash { network, target } => InvoiceTarget::Licash { network, target },
             Self::Lightning { network, invoice } => lightning(network, invoice)?,
         })
     }
@@ -671,6 +708,12 @@ pub enum HtlcDescriptor {
         refund_after: u64,
         target: Ed25519PubKey,
     },
+    /// A hash lock at the licash hub (see `cassis-licash`), by its
+    /// proposal id. Its expiry is a bitcoin height, held by the hub.
+    Licash {
+        lock: Bytes32,
+        target: LicashAddress,
+    },
 }
 
 impl HtlcDescriptor {
@@ -693,6 +736,9 @@ impl HtlcDescriptor {
                 InvoiceTarget::StarknetWbtc { target: claim, .. },
             ) => target == claim,
             (Self::SolanaWbtc { target, .. }, InvoiceTarget::SolanaWbtc { target: claim, .. }) => {
+                target == claim
+            }
+            (Self::Licash { target, .. }, InvoiceTarget::Licash { target: claim, .. }) => {
                 target == claim
             }
             (Self::Lightning { target }, InvoiceTarget::Lightning { invoice, .. }) => {
@@ -1083,6 +1129,8 @@ mod tests {
             "cashu::mint.example.com",
             "cashu::localhost:3338",
             "fedimint::fed1qabc",
+            "licash::hub.example.com",
+            "licash::localhost:8080",
             "liquid",
             "liquid::testnet",
             "arkade",
@@ -1113,6 +1161,8 @@ mod tests {
             "cashu::https://mint.example.com",
             "cashu:localhost:3338",
             "fedimint::",
+            "licash",
+            "licash::https://hub.example.com",
             "liquid::foo",
             "arkade::",
             "arkade::https://operator.example.com",
@@ -1159,6 +1209,7 @@ mod tests {
         assert_eq!(delta("liquid::testnet"), 10);
         assert_eq!(delta("rootstock"), 20);
         assert_eq!(delta("lightning"), 60);
+        assert_eq!(delta("licash::localhost"), 40);
     }
 
     #[test]
@@ -1180,6 +1231,7 @@ mod tests {
         assert_eq!(costs("lightning"), (2_000, 0, 0));
         assert_eq!(costs("fedimint::fed1q"), (0, 0, 0));
         assert_eq!(costs("arkade::mutinynet"), (0, 0, 0));
+        assert_eq!(costs("licash::localhost"), (1_000, 1_000, 0));
     }
 
     #[test]
@@ -1197,5 +1249,6 @@ mod tests {
         assert_eq!(wait("starknet-wbtc"), 5);
         assert_eq!(wait("solana-wbtc"), 2);
         assert_eq!(wait("lightning"), 3);
+        assert_eq!(wait("licash::localhost"), 3);
     }
 }

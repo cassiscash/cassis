@@ -90,6 +90,7 @@ part of the HTLC amounts.
 | WBTC on Solana, WBTC on Starknet  | 25 sat   | 25 sat   | 0        |
 | Lightning                         | 2 sat    | 0        | 0        |
 | Cashu                             | 1 sat    | 0        | 0        |
+| Licash                            | 1 sat    | 1 sat    | 0        |
 | Fedimint, Arkade                  | 0        | 0        | 0        |
 
 The defaults are the claim cost of `from` for `conditional_incoming_fee`,
@@ -181,6 +182,7 @@ section lists, with these rules:
 | `0x02` | `str`: a BOLT11 hold invoice                           | Lightning                        |
 | `0x03` | 32 bytes: Ed25519 key (a Solana address)               | WBTC on Solana                   |
 | `0x04` | 32 bytes: big-endian Starknet account address          | WBTC on Starknet                 |
+| `0x05` | 99 bytes: licash address (three compressed keys)       | Licash                           |
 
 Every message starts with its **domain**, written as a `str`. The
 domain names the statement and its version, so a signature over one
@@ -369,6 +371,7 @@ verify it.
 - Arkade
 - Cashu
 - Fedimint
+- Licash (hash locks at a hub)
 - Lightning (hold invoices)
 
 ## 5. Receiving offline

@@ -16,8 +16,13 @@ iroh-base = { workspace = true }
 orangedb = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "sync"] }
 tracing = { workspace = true }
+web-time = { workspace = true }
+
+# The runtime of native hosts.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
 
 [dev-dependencies]
 ritualistic = { workspace = true }

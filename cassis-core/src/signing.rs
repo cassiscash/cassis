@@ -89,8 +89,9 @@ impl SigningMessage {
 
     /// What an HTLC is locked to: the network, then tag `0` and a
     /// 32-byte x-only key, tag `1` and a 33-byte compressed key, tag `2`
-    /// and a BOLT11 string, tag `3` and a 32-byte Ed25519 key, or tag `4`
-    /// and a 32-byte big-endian Starknet address.
+    /// and a BOLT11 string, tag `3` and a 32-byte Ed25519 key, tag `4`
+    /// and a 32-byte big-endian Starknet address, or tag `5` and a 99-byte
+    /// licash address.
     pub fn invoice_target<L: LightningTarget>(&mut self, target: &InvoiceTarget<L>) -> &mut Self {
         self.str(&target.network().0);
         match target {
@@ -104,6 +105,7 @@ impl SigningMessage {
             InvoiceTarget::Lightning { invoice, .. } => self.u8(2).str(invoice.invoice()),
             InvoiceTarget::SolanaWbtc { target, .. } => self.u8(3).raw(target.as_bytes()),
             InvoiceTarget::StarknetWbtc { target, .. } => self.u8(4).raw(target.as_bytes()),
+            InvoiceTarget::Licash { target, .. } => self.u8(5).raw(target.as_bytes()),
         }
     }
 

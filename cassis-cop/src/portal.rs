@@ -141,7 +141,7 @@ pub fn serve_portal(transport: &Transport, handler: Arc<dyn PortalHandler>) {
         ALPN,
         Arc::new(move |connection| {
             let handler = handler.clone();
-            tokio::spawn(async move {
+            cassis_core::rt::spawn(async move {
                 if let Err(error) = serve_flow(connection, handler).await {
                     debug!("portal flow ended: {error}");
                 }

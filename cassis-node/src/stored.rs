@@ -10,11 +10,11 @@ use cassis_core::offline::{
 };
 use cassis_core::protocol::{FailReason, InvoiceNetwork, Metadata};
 use cassis_core::transport::PeerAddr;
-use cassis_core::{Bytes32, Ed25519PubKey, NetworkId, PubKey, StarknetAddress, XOnlyPubKey};
+use cassis_core::{
+    Bytes32, Ed25519PubKey, LicashAddress, NetworkId, PubKey, StarknetAddress, XOnlyPubKey,
+};
 use iroh_base::PublicKey;
 use std::convert::Infallible;
-
-pub mod v1;
 
 /// A compressed secp256k1 public key: its parity byte and X coordinate.
 /// Stored as exactly 33 bytes, since serde and orangedb know arrays only
@@ -113,6 +113,51 @@ pub enum StoredDescriptor {
         refund_after: u64,
         target: [u8; 32],
     },
+    Licash {
+        lock: [u8; 32],
+        target: StoredLicashAddress,
+    },
+}
+
+/// A [`LicashAddress`]: its three compressed keys, as serde and orangedb
+/// know arrays only up to 32.
+#[orangedb::embed]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoredLicashAddress {
+    pub spend: StoredPubKey,
+    pub scan: StoredPubKey,
+    pub hold: StoredPubKey,
+}
+
+impl From<&LicashAddress> for StoredLicashAddress {
+    fn from(address: &LicashAddress) -> Self {
+        let key = |i: usize| {
+            let bytes = &address.as_bytes()[33 * i..33 * (i + 1)];
+            StoredPubKey {
+                parity: bytes[0],
+                x: bytes[1..].try_into().expect("a key after its parity byte"),
+            }
+        };
+        Self {
+            spend: key(0),
+            scan: key(1),
+            hold: key(2),
+        }
+    }
+}
+
+impl From<&StoredLicashAddress> for LicashAddress {
+    fn from(address: &StoredLicashAddress) -> Self {
+        let mut bytes = [0u8; 99];
+        for (i, key) in [address.spend, address.scan, address.hold]
+            .iter()
+            .enumerate()
+        {
+            bytes[33 * i] = key.parity;
+            bytes[33 * i + 1..33 * (i + 1)].copy_from_slice(&key.x);
+        }
+        Self(bytes)
+    }
 }
 
 /// An [`Htlc`].
@@ -177,6 +222,10 @@ pub enum StoredInvoiceTarget<L = String> {
     SolanaWbtc {
         network: String,
         target: [u8; 32],
+    },
+    Licash {
+        network: String,
+        target: StoredLicashAddress,
     },
 }
 
@@ -338,6 +387,10 @@ impl<L: StoredLightning> From<&InvoiceTarget<L>> for StoredInvoiceTarget<L::Stor
                 network: network.0.clone(),
                 target: target.0,
             },
+            InvoiceTarget::Licash { network, target } => Self::Licash {
+                network: network.0.clone(),
+                target: target.into(),
+            },
         }
     }
 }
@@ -387,6 +440,10 @@ impl<L: StoredLightning> TryFrom<&StoredInvoiceTarget<L::Stored>> for InvoiceTar
                 network: NetworkId(network.clone()),
                 target: Ed25519PubKey(*target),
             },
+            StoredInvoiceTarget::Licash { network, target } => Self::Licash {
+                network: NetworkId(network.clone()),
+                target: target.into(),
+            },
         })
     }
 }
@@ -403,7 +460,8 @@ impl<L> StoredInvoiceTarget<L> {
             | Self::Lightning { network, .. }
             | Self::Citrea { network, .. }
             | Self::StarknetWbtc { network, .. }
-            | Self::SolanaWbtc { network, .. } => network,
+            | Self::SolanaWbtc { network, .. }
+            | Self::Licash { network, .. } => network,
         }
     }
 }
@@ -517,6 +575,10 @@ impl From<&HtlcDescriptor> for StoredDescriptor {
                 sequence,
                 refund_after,
                 target: target.0,
+            },
+            HtlcDescriptor::Licash { lock, target } => Self::Licash {
+                lock: lock.0,
+                target: (&target).into(),
             },
         }
     }
@@ -633,6 +695,10 @@ impl TryFrom<&StoredDescriptor> for HtlcDescriptor {
                 sequence,
                 refund_after,
                 target: Ed25519PubKey(target),
+            },
+            StoredDescriptor::Licash { lock, target } => Self::Licash {
+                lock: Bytes32(lock),
+                target: (&target).into(),
             },
         })
     }
@@ -794,6 +860,17 @@ mod tests {
             },
         };
         assert_eq!(Htlc::try_from(&StoredHtlc::from(&htlc)).unwrap(), htlc);
+
+        let mut address = [2u8; 99];
+        address[33] = 3;
+        let licash = Htlc {
+            descriptor: HtlcDescriptor::Licash {
+                lock: Bytes32([6; 32]),
+                target: LicashAddress(address),
+            },
+            ..htlc
+        };
+        assert_eq!(Htlc::try_from(&StoredHtlc::from(&licash)).unwrap(), licash);
 
         let authorization = PayeeGatewayReceiveAuthorization::sign(
             &[1; 32],

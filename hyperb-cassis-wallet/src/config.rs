@@ -387,9 +387,10 @@ pub fn remove(networks: &mut Table, id: &NetworkId) -> Result<(), String> {
 pub type Kind = (&'static str, &'static str);
 
 /// Every kind of network.
-pub const KINDS: [Kind; 12] = [
+pub const KINDS: [Kind; 13] = [
     ("arkade", "Arkade"),
     ("cashu", "Cashu"),
+    ("licash", "Licash"),
     ("liquid", "Liquid"),
     ("lnd", "Lightning (LND)"),
     ("bark-lightning", "Lightning (bark-lightning)"),
@@ -418,7 +419,8 @@ pub fn chains(kind: &str) -> &'static [&'static str] {
 
 /// The id of the network of `kind` (one of [`KINDS`]) on `chain` (one of
 /// its [`chains`], or empty for the first), or for `cashu` on the mint
-/// `mint` and for `fedimint` with the invite `invite`.
+/// `mint`, for `licash` on the hub `mint` and for `fedimint` with the
+/// invite `invite`.
 pub fn network_id(kind: &str, chain: &str, mint: &str, invite: &str) -> Result<NetworkId, String> {
     let (_, label) = KINDS
         .iter()
@@ -428,17 +430,20 @@ pub fn network_id(kind: &str, chain: &str, mint: &str, invite: &str) -> Result<N
         return Err(format!("this build has no {label} support"));
     }
     let spec = match kind {
-        "cashu" => {
+        "cashu" | "licash" => {
             let mint = mint.trim();
             if mint.is_empty() {
-                return Err("the mint is required".into());
+                return Err(match kind {
+                    "cashu" => "the mint is required".into(),
+                    _ => "the hub is required".into(),
+                });
             }
             let host = mint
                 .strip_prefix("https://")
                 .or_else(|| mint.strip_prefix("http://"))
                 .unwrap_or(mint)
                 .trim_end_matches('/');
-            format!("cashu::{host}")
+            format!("{kind}::{host}")
         }
         "fedimint" => match invite.trim() {
             "" => return Err("the invite code is required".into()),

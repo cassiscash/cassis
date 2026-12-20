@@ -244,6 +244,58 @@ impl<'de> Deserialize<'de> for StarknetAddress {
     }
 }
 
+/// Licash address: spending root, scan key and hold root, each a
+/// compressed secp256k1 key, written as 99 bytes of hex. Its keys are
+/// checked to be on the curve by the licash adapter, not here.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LicashAddress(pub [u8; 99]);
+
+impl LicashAddress {
+    pub fn as_bytes(&self) -> &[u8; 99] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for LicashAddress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "LicashAddress({})", lowercase_hex::encode(&self.0[..8]))
+    }
+}
+
+impl fmt::Display for LicashAddress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&lowercase_hex::encode(self.0))
+    }
+}
+
+impl std::str::FromStr for LicashAddress {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let mut bytes = [0u8; 99];
+        lowercase_hex::decode_to_slice(value.trim(), &mut bytes)
+            .map_err(|e| format!("expected a 99-byte hex licash address: {e}"))?;
+        if !bytes.chunks(33).all(|key| matches!(key[0], 2 | 3)) {
+            return Err("expected a licash address of three compressed keys".into());
+        }
+        Ok(Self(bytes))
+    }
+}
+
+impl Serialize for LicashAddress {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for LicashAddress {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer)?
+            .parse()
+            .map_err(serde::de::Error::custom)
+    }
+}
+
 /// Opaque identifier of one protocol attempt (a PREPARE reservation, a
 /// COMMIT). Payment hashes identify payment intent; operation ids
 /// identify attempts.

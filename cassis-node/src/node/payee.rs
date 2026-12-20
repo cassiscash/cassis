@@ -311,7 +311,7 @@ impl Node {
             self.spawn(self.clone().claim(commit, peer));
         }
         // Answer right away when claiming is quick.
-        let deadline = tokio::time::Instant::now() + INLINE_WAIT;
+        let deadline = web_time::Instant::now() + INLINE_WAIT;
         loop {
             let preimage = self
                 .invoice(&hash)
@@ -332,10 +332,10 @@ impl Node {
                     return Response::Error(reason);
                 }
             }
-            if tokio::time::Instant::now() >= deadline {
+            if web_time::Instant::now() >= deadline {
                 return Response::Pending;
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            cassis_core::rt::sleep(Duration::from_millis(50)).await;
         }
     }
 

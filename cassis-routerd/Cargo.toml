@@ -3,12 +3,13 @@ name = "cassis-routerd"
 edition.workspace = true
 
 [features]
-default = ["arkade", "bark-lightning", "bitcoin", "cashu", "fedimint", "lightning", "liquid", "rootstock", "citrea", "solana-wbtc", "spark-lightning", "starknet-wbtc"]
+default = ["arkade", "bark-lightning", "bitcoin", "cashu", "fedimint", "licash", "lightning", "liquid", "rootstock", "citrea", "solana-wbtc", "spark-lightning", "starknet-wbtc"]
 arkade = ["cassis-networks/arkade", "cassis-wallet/arkade", "hyperb-cassis-wallet/arkade"]
 bark-lightning = ["cassis-networks/bark-lightning", "cassis-wallet/bark-lightning", "hyperb-cassis-wallet/bark-lightning"]
 bitcoin = ["cassis-networks/bitcoin", "cassis-wallet/bitcoin", "hyperb-cassis-wallet/bitcoin"]
 cashu = ["cassis-networks/cashu", "cassis-wallet/cashu", "hyperb-cassis-wallet/cashu"]
 fedimint = ["cassis-networks/fedimint", "cassis-wallet/fedimint", "hyperb-cassis-wallet/fedimint"]
+licash = ["cassis-networks/licash", "cassis-wallet/licash", "hyperb-cassis-wallet/licash"]
 lightning = ["cassis-networks/lightning", "cassis-wallet/lightning", "hyperb-cassis-wallet/lightning"]
 liquid = ["cassis-networks/liquid", "cassis-wallet/liquid", "hyperb-cassis-wallet/liquid"]
 rootstock = ["cassis-networks/rootstock", "cassis-wallet/rootstock", "hyperb-cassis-wallet/rootstock"]

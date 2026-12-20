@@ -32,6 +32,7 @@ use cassis_core::keys::NodeKeys;
 use cassis_core::network::{HtlcFunder, HtlcReceiver, Network, NetworkId};
 use cassis_core::protocol::{Request, Response};
 use cassis_core::routing::HopLimits;
+use cassis_core::rt;
 use cassis_core::transport::{Handler, PeerAddr, Services, Transport};
 use cassis_core::{Bytes32, XOnlyPubKey};
 use iroh_base::PublicKey;
@@ -108,7 +109,7 @@ struct Inner {
     /// COMMIT collects their failure.
     commits: Mutex<HashMap<Bytes32, payee::CommitState>>,
     /// Background work, stopped by [`Node::shutdown`].
-    tasks: Mutex<Vec<tokio::task::AbortHandle>>,
+    tasks: Mutex<Vec<rt::Task>>,
     /// The endpoints it talks to each peer from (see
     /// [`Node::peer_endpoint`]), bound the first time it does.
     peers: tokio::sync::Mutex<HashMap<PublicKey, Transport>>,
@@ -190,10 +191,10 @@ impl Node {
     /// Run `task` in the background, under the node's span, until it
     /// ends or the node shuts down.
     pub fn spawn(&self, task: impl std::future::Future<Output = ()> + Send + 'static) {
-        let handle = tokio::spawn(task.instrument(self.span()));
+        let handle = rt::spawn(task.instrument(self.span()));
         let mut tasks = self.0.tasks.lock().unwrap_or_else(|e| e.into_inner());
         tasks.retain(|task| !task.is_finished());
-        tasks.push(handle.abort_handle());
+        tasks.push(handle);
     }
 
     /// Stop serving, routing and settling, and close the endpoint. The

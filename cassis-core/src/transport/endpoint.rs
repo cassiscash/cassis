@@ -3,6 +3,7 @@
 use super::{PeerAddr, Service};
 use crate::protocol::Hop;
 use crate::receive::{GatewayService, PreimageService};
+use crate::rt;
 use futures::future::BoxFuture;
 use iroh::endpoint::{Connection, presets};
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayUrl, SecretKey};
@@ -158,7 +159,7 @@ impl Transport {
 
     /// The relay peers can reach this endpoint through, once known.
     pub async fn home_relay(&self) -> Option<String> {
-        if tokio::time::timeout(Duration::from_secs(10), self.endpoint.online())
+        if rt::timeout(Duration::from_secs(10), self.endpoint.online())
             .await
             .is_err()
         {
@@ -187,7 +188,7 @@ impl Transport {
         peer: &PeerAddr,
         request: &S::Request,
     ) -> Result<S::Response, String> {
-        let connection = tokio::time::timeout(
+        let connection = rt::timeout(
             CONNECT_TIMEOUT,
             self.endpoint.connect(peer.endpoint_addr()?, S::ALPN),
         )
@@ -203,7 +204,7 @@ impl Transport {
             .await
             .map_err(|e| format!("send request: {e}"))?;
         let _ = send.finish();
-        let reply = tokio::time::timeout(RESPONSE_TIMEOUT, receive.read_to_end(MAX_MESSAGE_BYTES))
+        let reply = rt::timeout(RESPONSE_TIMEOUT, receive.read_to_end(MAX_MESSAGE_BYTES))
             .await
             .map_err(|_| format!("no response from {} in time", peer.id))?
             .map_err(|e| format!("read response: {e}"))?;
@@ -227,7 +228,7 @@ impl Transport {
         while let Some(incoming) = self.endpoint.accept().await {
             let services = services.clone();
             let others = self.others.clone();
-            tokio::spawn(async move {
+            rt::spawn(async move {
                 match incoming.await {
                     Ok(connection) => {
                         let other = others
@@ -270,11 +271,11 @@ async fn answer<S: Service>(
     handler: Option<Handler<S>>,
 ) -> Result<(), String> {
     let peer = connection.remote_id();
-    let (mut send, mut receive) = tokio::time::timeout(CONNECT_TIMEOUT, connection.accept_bi())
+    let (mut send, mut receive) = rt::timeout(CONNECT_TIMEOUT, connection.accept_bi())
         .await
         .map_err(|_| "no stream opened".to_string())?
         .map_err(|e| format!("accept stream: {e}"))?;
-    let bytes = tokio::time::timeout(CONNECT_TIMEOUT, receive.read_to_end(MAX_MESSAGE_BYTES))
+    let bytes = rt::timeout(CONNECT_TIMEOUT, receive.read_to_end(MAX_MESSAGE_BYTES))
         .await
         .map_err(|_| "request not received in time".to_string())?
         .map_err(|e| format!("read request: {e}"))?;

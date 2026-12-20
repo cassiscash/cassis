@@ -47,7 +47,7 @@ pub async fn verify_incoming<T: HtlcReceiver + ?Sized>(
                     );
                     waiting = true;
                 }
-                tokio::time::sleep(VERIFY_RETRY_INTERVAL).await;
+                cassis_core::rt::sleep(VERIFY_RETRY_INTERVAL).await;
             }
             Err(error) => return Err(Unverified::TimedOut(error.to_string())),
         }
