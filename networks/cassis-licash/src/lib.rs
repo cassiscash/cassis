@@ -15,30 +15,35 @@
 //! Expiries are bitcoin heights, the hub's: unix expiries are turned into
 //! heights at the chain's block time, as fedimint does.
 //!
-//! The wallet is a licash wallet file, `<data_dir>/wallet.sqlite`, whose
-//! seed is derived from the BIP39 seed. It records every lock before its
-//! hub hears of it, so a lock whose funding a restart interrupted is
-//! followed, and refunded, by upkeep.
+//! The wallet is a licash wallet, whatever reaches its hubs: a wallet file
+//! of its own, `<data_dir>/wallet.sqlite`, whose seed is derived from the
+//! BIP39 seed ([`LicashAdapter::open`], over HTTP), or a host's wallet
+//! ([`LicashAdapter::with_wallet`]). It records every lock before its hub
+//! hears of it, so a lock whose funding a restart interrupted is followed,
+//! and refunded, by upkeep.
 
+#[cfg(feature = "http")]
 mod transport;
 
 use async_trait::async_trait;
-use cassis_core::keys::Mnemonic;
 use cassis_core::{
     Bytes32, Htlc, HtlcDescriptor, InvoiceTarget, LicashAddress, Network, NetworkError, NetworkId,
     OutgoingState, unix_now,
 };
 use licash::address::Address;
-use licash_wallet::{CLAIM_MARGIN, Error, LockState, Msat};
-use sha2::{Digest, Sha256};
-use std::path::Path;
+use licash_wallet::{CLAIM_MARGIN, Error, LockState, Msat, Transport, Wallet};
+use std::sync::Arc;
 use std::time::Duration;
 use tracing::{Span, info};
+#[cfg(feature = "http")]
 pub use transport::HttpTransport;
 
-pub type Wallet = licash_wallet::Wallet<HttpTransport>;
+/// The adapter of a wallet file of its own, over HTTP.
+#[cfg(feature = "http")]
+pub type HttpLicashAdapter = LicashAdapter<HttpTransport>;
 
 /// Domain separator of the licash seed, hashed with the BIP39 seed.
+#[cfg(feature = "http")]
 const SEED_DOMAIN: &[u8] = b"cassis/licash/seed/v1";
 /// Blocks a lock's expiry adds over the expiry's blocks and the claim
 /// margin, so the hub's scan moving on before the payee verifies does not
@@ -52,21 +57,22 @@ const INCOMING_MARGIN_BLOCKS: u64 = 4;
 const MIN_INCOMING_DELTA_SECS: u64 = 10 * 60;
 const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
-pub struct LicashAdapter {
+pub struct LicashAdapter<T: Transport> {
     id: NetworkId,
     hub_url: String,
-    wallet: Wallet,
+    wallet: Arc<Wallet<T>>,
     address: LicashAddress,
     span: Span,
 }
 
-impl LicashAdapter {
+#[cfg(feature = "http")]
+impl LicashAdapter<HttpTransport> {
     /// Open the wallet of hub `id` (`licash::<host>`) under `data_dir`,
     /// creating it for the hub's chain the first time.
     pub async fn open(
         id: NetworkId,
-        mnemonic: &Mnemonic,
-        data_dir: &Path,
+        mnemonic: &cassis_core::keys::Mnemonic,
+        data_dir: &std::path::Path,
         span: &Span,
     ) -> Result<Self, String> {
         let hub_url = id.host_url()?;
@@ -87,17 +93,27 @@ impl LicashAdapter {
                 .await
                 .map_err(|e| format!("adding hub {hub_url}: {e}"))?;
         }
+        Self::with_wallet(Arc::new(wallet), &hub_url, span)
+    }
+}
+
+impl<T: Transport> LicashAdapter<T> {
+    /// The adapter of `wallet` at its hub reached at `hub_url`, a hub it
+    /// trusts: on `licash::<host>` of the URL, which must read back as it
+    /// ([`hub_network`]).
+    pub fn with_wallet(wallet: Arc<Wallet<T>>, hub_url: &str, span: &Span) -> Result<Self, String> {
+        let id = hub_network(hub_url)?;
         let address = LicashAddress(wallet.address().to_bytes());
         Ok(Self {
             span: cassis_core::network_span(span, &id),
+            hub_url: id.host_url()?,
             id,
-            hub_url,
             wallet,
             address,
         })
     }
 
-    pub fn wallet(&self) -> &Wallet {
+    pub fn wallet(&self) -> &Wallet<T> {
         &self.wallet
     }
 
@@ -208,8 +224,26 @@ impl LicashAdapter {
     }
 }
 
+/// The network of the hub reached at `hub_url`: `licash::<host>`, refused
+/// for a URL others would not reach the hub at from it (plain HTTP but to
+/// this machine, a path).
+pub fn hub_network(hub_url: &str) -> Result<NetworkId, String> {
+    let url = hub_url.trim().trim_end_matches('/');
+    let host = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .ok_or_else(|| format!("{url} is not a hub URL"))?;
+    let id = NetworkId::parse(&format!("licash::{host}"))?;
+    if id.host_url()? != url {
+        return Err(format!("{url} cannot be named as a licash network"));
+    }
+    Ok(id)
+}
+
 /// The licash wallet's seed: `SHA-256(SEED_DOMAIN || BIP39 seed)`.
-pub fn licash_seed(mnemonic: &Mnemonic) -> [u8; 32] {
+#[cfg(feature = "http")]
+pub fn licash_seed(mnemonic: &cassis_core::keys::Mnemonic) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     hasher.update(SEED_DOMAIN);
     hasher.update(mnemonic.to_seed(""));
@@ -233,7 +267,7 @@ fn network_error(error: Error) -> NetworkError {
 }
 
 #[async_trait]
-impl Network for LicashAdapter {
+impl<T: Transport + 'static> Network for LicashAdapter<T> {
     fn id(&self) -> NetworkId {
         self.id.clone()
     }
@@ -415,8 +449,7 @@ impl Network for LicashAdapter {
 
     /// Take on the payments and locks under way, refunds included.
     async fn maintain(&self) -> Result<(), NetworkError> {
-        self.wallet
-            .resume()
+        cassis_core::rt::sendable(self.wallet.resume())
             .await
             .map(|_| ())
             .map_err(network_error)

@@ -282,6 +282,26 @@ impl Node {
             .insert(network, receiver);
     }
 
+    /// Fund from the network's own wallet again, as before
+    /// [`Node::set_funder`].
+    pub fn remove_funder(&self, network: &NetworkId) {
+        self.0
+            .funders
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(network);
+    }
+
+    /// Receive with the network's own wallet again, as before
+    /// [`Node::set_receiver`].
+    pub fn remove_receiver(&self, network: &NetworkId) {
+        self.0
+            .receivers
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(network);
+    }
+
     /// What receives on `id`: the receiver set for it, else its network.
     pub fn receiver(&self, id: &NetworkId) -> Result<Arc<dyn HtlcReceiver>, String> {
         if let Some(receiver) = self

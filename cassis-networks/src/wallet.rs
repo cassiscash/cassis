@@ -31,7 +31,7 @@ pub enum Wallet {
     #[cfg(feature = "fedimint")]
     Fedimint(Arc<cassis_fedimint::FedimintAdapter>),
     #[cfg(feature = "licash")]
-    Licash(Arc<cassis_licash::LicashAdapter>),
+    Licash(Arc<cassis_licash::HttpLicashAdapter>),
     #[cfg(feature = "liquid")]
     Liquid(Arc<cassis_liquid::LiquidAdapter>),
     #[cfg(feature = "lightning")]

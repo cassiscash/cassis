@@ -62,7 +62,8 @@ fn node_from_json(element: &Value) -> Result<Node, String> {
 /// A resolved page as JSON: `tree` (elements with `id`, `type`,
 /// resolved `attrs` and `children`), `changed` (ids of the elements to
 /// draw again, `""` for the list of top elements), `reset` (draw it
-/// all anew), `removed`, and `metadata`.
+/// all anew), `removed`, `metadata`, and `signals`, what bound controls
+/// show.
 pub fn page_to_json(page: &Page) -> Value {
     let changes = &page.changes;
     let changed: BTreeSet<&String> = changes
@@ -77,6 +78,7 @@ pub fn page_to_json(page: &Page) -> Value {
         "changed": changed,
         "removed": changes.removed,
         "metadata": page.metadata,
+        "signals": page.signals,
     })
 }
 

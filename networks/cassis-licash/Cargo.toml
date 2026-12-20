@@ -2,13 +2,19 @@
 name = "cassis-licash"
 edition.workspace = true
 
+[features]
+default = ["http"]
+# A wallet file of its own, reaching its hub over HTTP with reqwest.
+# Hosts handing their own wallet (`LicashAdapter::with_wallet`) go without.
+http = ["dep:licash-api", "dep:reqwest", "dep:serde_json", "dep:sha2"]
+
 [dependencies]
 async-trait = { workspace = true }
 cassis-core = { workspace = true }
 licash = { workspace = true }
-licash-api = { workspace = true }
+licash-api = { workspace = true, optional = true }
 licash-wallet = { workspace = true }
-reqwest = { workspace = true }
-serde_json = { workspace = true }
-sha2 = { workspace = true }
+reqwest = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
 tracing = { workspace = true }

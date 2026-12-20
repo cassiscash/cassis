@@ -18,8 +18,8 @@ pub mod node;
 pub mod stored;
 
 pub use node::{DEFAULT_SETTLE_INTERVAL, Node, NodeConfig};
-/// What [`open_db_on`] keeps the database on.
-pub use orangedb::redb::StorageBackend;
+/// What [`open_db_on`] keeps the database on, and one in memory.
+pub use orangedb::redb::{StorageBackend, backends::InMemoryBackend};
 
 use db::Db;
 use std::path::Path;

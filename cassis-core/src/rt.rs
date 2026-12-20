@@ -53,3 +53,17 @@ pub fn spawn(future: impl Future<Output = ()> + Send + 'static) -> Task {
     let handle = SendWrapper::new(tokio_with_wasm::alias::spawn(future));
     Task { handle }
 }
+
+/// `future`, which must be `Send` natively; in wasm builds made `Send` by
+/// the browser's one thread.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn sendable<F: Future + Send>(future: F) -> F {
+    future
+}
+
+/// `future`, which must be `Send` natively; in wasm builds made `Send` by
+/// the browser's one thread.
+#[cfg(target_arch = "wasm32")]
+pub fn sendable<F: Future>(future: F) -> SendWrapper<F> {
+    SendWrapper::new(future)
+}

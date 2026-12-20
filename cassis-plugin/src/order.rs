@@ -42,7 +42,8 @@ pub trait OrderListener: Send + Sync {
     /// reset, removed, metadata}`: `tree` the elements, resolved (each
     /// with `id`, `type`, its `attrs` and `children`), `changed` the
     /// ids of the ones to draw again (`""` for the list of top
-    /// elements), `reset` to draw it all anew.
+    /// elements), `reset` to draw it all anew, `signals` what controls
+    /// bound to them (`bind`) show.
     fn on_page(&self, page: String);
 
     /// The portal asks to be paid this invoice: show the wallet's own

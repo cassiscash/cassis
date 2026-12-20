@@ -14,7 +14,7 @@ use crate::types::{
 use crate::wallet::{HostWallet, HtlcWallet};
 use cassis_cop::{CopUri, OrderFlow};
 use cassis_core::keys::NodeKeys;
-use cassis_core::network::NetworkId;
+use cassis_core::network::{Network, NetworkId};
 use cassis_core::protocol::Invoice;
 use cassis_core::routing::{DEFAULT_NOSTR_RELAYS, TEST_NOSTR_RELAYS};
 use cassis_core::{unix_now, wallet_api};
@@ -69,7 +69,32 @@ pub(crate) struct Inner {
     relays: Vec<String>,
     span: Span,
     listener: Listener,
-    wallets: Mutex<HashMap<NetworkId, Arc<HostWallet>>>,
+    wallets: Mutex<HashMap<NetworkId, Hosted>>,
+}
+
+/// What pays and is paid on one network: the host's hooks, or, for Rust
+/// hosts, a full adapter.
+#[derive(Clone)]
+enum Hosted {
+    Wallet(Arc<HostWallet>),
+    Network(Arc<dyn Network>),
+}
+
+impl Hosted {
+    fn attach(&self, node: &cassis_node::Node, network: &NetworkId) {
+        match self {
+            Self::Wallet(hosted) => {
+                node.remove_network(network);
+                node.set_funder(network.clone(), hosted.clone());
+                node.set_receiver(network.clone(), hosted.clone());
+            }
+            Self::Network(adapter) => {
+                node.remove_funder(network);
+                node.remove_receiver(network);
+                node.add_network(adapter.clone());
+            }
+        }
+    }
 }
 
 impl Inner {
@@ -146,6 +171,33 @@ impl Cassis {
         Ok(Self::opened(keys, db, nostr_relays))
     }
 
+    /// Pay and be paid on the network of `adapter` through it, as
+    /// [`Cassis::add_wallet`] through hooks.
+    pub async fn add_network(&self, adapter: Arc<dyn Network>) {
+        self.host(adapter.id(), Hosted::Network(adapter)).await;
+    }
+
+    /// Stop paying and being paid on `network`: what is in flight there
+    /// waits for it to be added again.
+    pub async fn remove_network(&self, network: &NetworkId) {
+        let lifecycle = self.lifecycle.lock().await;
+        if let Some(node) = &lifecycle.running {
+            node.remove_network(network);
+            node.remove_funder(network);
+            node.remove_receiver(network);
+        }
+        lock(&self.inner.wallets).remove(network);
+    }
+
+    async fn host(&self, network: NetworkId, hosted: Hosted) {
+        // Under the lifecycle lock, so a `start` under way sees it.
+        let lifecycle = self.lifecycle.lock().await;
+        if let Some(node) = &lifecycle.running {
+            hosted.attach(node, &network);
+        }
+        lock(&self.inner.wallets).insert(network, hosted);
+    }
+
     fn opened(keys: NodeKeys, db: Arc<Db>, nostr_relays: Vec<String>) -> Arc<Self> {
         #[cfg(not(target_arch = "wasm32"))]
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -208,13 +260,7 @@ impl Cassis {
             network: network.clone(),
             wallet,
         });
-        // Under the lifecycle lock, so a `start` under way sees it.
-        let lifecycle = self.lifecycle.lock().await;
-        if let Some(node) = &lifecycle.running {
-            node.set_funder(network.clone(), hosted.clone());
-            node.set_receiver(network.clone(), hosted.clone());
-        }
-        lock(&self.inner.wallets).insert(network, hosted);
+        self.host(network, Hosted::Wallet(hosted)).await;
         Ok(())
     }
 
@@ -243,8 +289,7 @@ impl Cassis {
         .await
         .map_err(CassisError::network)?;
         for (network, hosted) in lock(&inner.wallets).iter() {
-            node.set_funder(network.clone(), hosted.clone());
-            node.set_receiver(network.clone(), hosted.clone());
+            hosted.attach(&node, network);
         }
         node.spawn(watch(inner.db.clone(), inner.listener.clone()));
         if let Some(listener) = lock(&self.portal).clone() {

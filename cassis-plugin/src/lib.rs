@@ -34,8 +34,8 @@ mod wallet;
 /// To implement [`HtlcWallet`] in Rust.
 pub use async_trait::async_trait;
 pub use cassis::{Cassis, CassisConfig, CassisInfo, test_nostr_relays};
-/// What [`Cassis::with_storage`] keeps the database on.
-pub use cassis_node::StorageBackend;
+/// What [`Cassis::with_storage`] keeps the database on, and one in memory.
+pub use cassis_node::{InMemoryBackend, StorageBackend};
 pub use error::CassisError;
 pub use events::CassisListener;
 pub use log::{LogLevel, LogListener, set_logger};

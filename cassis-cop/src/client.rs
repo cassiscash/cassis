@@ -24,6 +24,8 @@ pub struct Page {
     pub tree: Vec<ResolvedTree>,
     pub changes: Changes,
     pub metadata: Metadata,
+    /// The signals bound controls show (`bind` paths into it).
+    pub signals: Value,
 }
 
 /// An `invoicerequest`: the server offers money and asks for an
@@ -104,6 +106,7 @@ impl Shared {
                 tree: client.tree(),
                 changes,
                 metadata: client.metadata().clone(),
+                signals: client.signals().clone(),
             }
         };
         self.view.on_page(page);
@@ -292,6 +295,7 @@ impl OrderFlow {
             tree: client.tree(),
             changes: Changes::default(),
             metadata: client.metadata().clone(),
+            signals: client.signals().clone(),
         }
     }
 
