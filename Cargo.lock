@@ -10070,9 +10070,9 @@ dependencies = [
 
 [[package]]
 name = "orangedb"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d5bf0aaa1fa091655773d38bd0d24d58565e8ec81b6b544390c231c72b054c9f"
+checksum = "1a8611812ac06531b35a873196537a65bccf11db0523ba0894ffca0195cf9e3d"
 dependencies = [
  "orangedb-macros",
  "postcard",
@@ -10083,9 +10083,9 @@ dependencies = [
 
 [[package]]
 name = "orangedb-macros"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a4a3e4fff4b274bd3fa4cc56a776d9698d28635faa6516297ad538754a58ea4e"
+checksum = "bd228c6068d4fb8a8245efe55dd6abdf26e3bf050894f468f624e14617139323"
 dependencies = [
  "proc-macro2",
  "quote",

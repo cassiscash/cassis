@@ -1,7 +1,8 @@
 //! How wire types are stored: one `#[orangedb::embed]` mirror for each,
 //! with conversions both ways. The wire types change with the protocol;
-//! these change only with a migration. Shared by the schemas of the
-//! wallet, the router and the gateway.
+//! these change only with a migration, except for new enum variants, which
+//! go last and `#[appended]`. Shared by the schemas of the wallet, the
+//! router, the gateway and the preimage server.
 
 use cassis_core::network::{Htlc, HtlcDescriptor, InvoiceTarget, LightningTarget};
 use cassis_core::offline::{
