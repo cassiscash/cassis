@@ -85,6 +85,14 @@ pub enum Command {
         #[command(subcommand)]
         command: BarkCommand,
     },
+    /// Spark wallet.
+    #[cfg(feature = "spark")]
+    Spark {
+        #[arg(long, default_value = "spark")]
+        network: String,
+        #[command(subcommand)]
+        command: SparkCommand,
+    },
     /// Spark lightning wallet of a `lightning` network enabled with
     /// `--spark-lightning`.
     #[cfg(feature = "spark-lightning")]
@@ -152,6 +160,25 @@ pub enum ArkadeCommand {
     /// Redeem an arknote issued by the operator into VTXOs.
     RedeemNote {
         note: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum SparkCommand {
+    Balance,
+    /// Spark address.
+    Address,
+    /// Lightning invoice to fund the wallet with; waits until it is paid.
+    Invoice {
+        #[arg(long)]
+        amount_sat: u64,
+    },
+    /// Send to a Spark address.
+    Send {
+        #[arg(long)]
+        to: String,
+        #[arg(long)]
+        amount_sat: u64,
     },
 }
 
@@ -355,6 +382,27 @@ pub async fn run(home: &Home, command: Command, span: &Span) -> Result<(), Strin
                         Some(txid) => println!("{txid}"),
                         None => println!("sent"),
                     }
+                }
+            }
+        }
+        #[cfg(feature = "spark")]
+        Command::Spark { network, command } => {
+            let network = kind(&network, "spark")?;
+            let wallet = home.open_spark(&network, span).await?;
+            let error = |e: cassis_core::NetworkError| e.to_string();
+            match command {
+                SparkCommand::Balance => {
+                    println!("{} sat", wallet.balance_sats().await.map_err(error)?)
+                }
+                SparkCommand::Address => println!("{}", wallet.address()),
+                SparkCommand::Invoice { amount_sat } => {
+                    let (invoice, id) = wallet.funding_invoice(amount_sat).await.map_err(error)?;
+                    println!("{invoice}");
+                    wallet.claim_funding(&id).await.map_err(error)?;
+                    println!("received {amount_sat} sat");
+                }
+                SparkCommand::Send { to, amount_sat } => {
+                    println!("{}", wallet.send(&to, amount_sat).await.map_err(error)?)
                 }
             }
         }

@@ -19,6 +19,8 @@ use cassis_networks::arkade;
 use cassis_networks::bark;
 #[cfg(feature = "cashu")]
 use cassis_networks::cashu;
+#[cfg(feature = "spark")]
+use cassis_networks::spark;
 #[cfg(feature = "spark-lightning")]
 use cassis_networks::spark_lightning;
 use cassis_node::db::Db;
@@ -134,6 +136,19 @@ impl Home {
             span,
         )
         .await?;
+        routine_checks(&adapter).await;
+        Ok(adapter)
+    }
+
+    /// The Spark wallet of `network`.
+    #[cfg(feature = "spark")]
+    pub async fn open_spark(
+        &self,
+        network: &NetworkId,
+        span: &Span,
+    ) -> Result<spark::SparkAdapter, String> {
+        let adapter =
+            spark::SparkAdapter::open(network.clone(), &self.mnemonic(network)?, span).await?;
         routine_checks(&adapter).await;
         Ok(adapter)
     }

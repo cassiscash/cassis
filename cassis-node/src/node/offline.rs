@@ -228,7 +228,8 @@ impl OfflineProviders for FixedProviders {
 
 /// Where the gateway may pay this node: its claim key on each of
 /// `networks`. Lightning is refused: its hold invoices need this node
-/// online.
+/// online. So is Spark, where only the payee can tell that it will be able
+/// to claim an HTLC.
 async fn destinations(networks: &[Arc<dyn Network>]) -> Result<Vec<GatewayDestination>, String> {
     if networks.is_empty() {
         return Err("receiving offline needs at least one network".into());
@@ -239,6 +240,11 @@ async fn destinations(networks: &[Arc<dyn Network>]) -> Result<Vec<GatewayDestin
         if id.kind() == "lightning" {
             return Err(format!(
                 "{id} cannot be paid to an offline payee: its hold invoices need it online"
+            ));
+        }
+        if id.kind() == "spark" {
+            return Err(format!(
+                "{id} cannot be paid to an offline payee: only the payee can verify its HTLCs"
             ));
         }
         // Claim-key networks give the same target whatever the hash.

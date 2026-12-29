@@ -118,16 +118,13 @@ pub enum StoredDescriptor {
         lock: [u8; 32],
         target: StoredLicashAddress,
     },
-    #[appended]
     Bark {
         vtxos: Vec<String>,
         target: StoredPubKey,
     },
-    #[appended]
     Spark {
+        transfer_id: String,
         target: String,
-        expiry_secs: u64,
-        transfer_id: Option<String>,
     },
 }
 
@@ -625,13 +622,11 @@ impl From<&HtlcDescriptor> for StoredDescriptor {
                 target: (&target).into(),
             },
             HtlcDescriptor::Spark {
-                target,
-                expiry_secs,
                 transfer_id,
+                target,
             } => Self::Spark {
-                target: target.clone(),
-                expiry_secs,
                 transfer_id: transfer_id.clone(),
+                target: target.clone(),
             },
         }
     }
@@ -758,13 +753,11 @@ impl TryFrom<&StoredDescriptor> for HtlcDescriptor {
                 target: (&target).try_into()?,
             },
             StoredDescriptor::Spark {
-                target,
-                expiry_secs,
                 transfer_id,
+                target,
             } => Self::Spark {
-                target,
-                expiry_secs,
                 transfer_id,
+                target,
             },
         })
     }

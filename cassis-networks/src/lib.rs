@@ -223,7 +223,10 @@ pub async fn open_wallet(
             Wallet::Licash,
         ),
         #[cfg(feature = "spark")]
-        "spark" => return Err("spark is not implemented yet".into()),
+        "spark" => with_wallet(
+            cassis_spark::SparkAdapter::open(network.clone(), mnemonic, span).await?,
+            Wallet::Spark,
+        ),
         #[cfg(any(feature = "lightning", feature = "spark-lightning"))]
         "lightning" => open_lightning(network, settings, span).await?,
         kind => return Err(format!("this build has no '{kind}' support")),

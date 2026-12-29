@@ -253,7 +253,11 @@ impl Wallet {
                 ..Can::default()
             },
             #[cfg(feature = "spark")]
-            Wallet::Spark(_) => Can::default(),
+            Wallet::Spark(_) => Can {
+                send: Some("Spark address"),
+                lightning: true,
+                ..Can::default()
+            },
             #[cfg(feature = "spark-lightning")]
             Wallet::SparkLightning(_) => Can {
                 send: Some("Spark or bitcoin address"),
@@ -339,7 +343,9 @@ impl Wallet {
             #[cfg(feature = "solana-wbtc")]
             Wallet::SolanaWbtc(ref w) => spendable(w.balance_msat().await?),
             #[cfg(feature = "spark")]
-            Wallet::Spark(_) => Vec::new(),
+            Wallet::Spark(ref w) => {
+                spendable(w.balance_sats().await.map_err(|e| e.to_string())? * MSAT_PER_SAT)
+            }
             #[cfg(feature = "spark-lightning")]
             Wallet::SparkLightning(ref w) => {
                 spendable(w.balance_sats().await.map_err(|e| e.to_string())? * MSAT_PER_SAT)
@@ -396,7 +402,7 @@ impl Wallet {
             #[cfg(feature = "solana-wbtc")]
             Wallet::SolanaWbtc(ref w) => vec![address("Solana", w.address().to_string())],
             #[cfg(feature = "spark")]
-            Wallet::Spark(_) => Vec::new(),
+            Wallet::Spark(ref w) => vec![address("Spark", w.address())],
             #[cfg(feature = "spark-lightning")]
             Wallet::SparkLightning(ref w) => {
                 let (spark, bitcoin) = w.addresses().await.map_err(|e| e.to_string())?;
@@ -576,6 +582,34 @@ impl Wallet {
             (Wallet::SolanaWbtc(w), Op::Send { to, amount_sat }) => {
                 let txid = w.transfer(&to, msat(amount_sat)).await?;
                 Ok(Done::said(format!("Sent {} in {txid}", sats(amount_sat))))
+            }
+            #[cfg(feature = "spark")]
+            (Wallet::Spark(w), op) => {
+                let error = |e: cassis_core::NetworkError| e.to_string();
+                match op {
+                    Op::Send { to, amount_sat } => {
+                        let id = w.send(&to, amount_sat).await.map_err(error)?;
+                        Ok(Done::said(format!("Sent {} as {id}", sats(amount_sat))))
+                    }
+                    Op::Invoice { amount_sat } => {
+                        let (invoice, id) = w.funding_invoice(amount_sat).await.map_err(error)?;
+                        let w = w.clone();
+                        Ok(Done::said("Invoice created: waiting for it to be paid")
+                            .with("Lightning invoice", invoice)
+                            .then(async move {
+                                w.claim_funding(&id).await.map_err(error)?;
+                                Ok(format!("Received {}", sats(amount_sat)))
+                            }))
+                    }
+                    Op::Pay { invoice } => Ok(Done::said(
+                        if w.pay_invoice(&invoice).await.map_err(error)? {
+                            "Paid the invoice"
+                        } else {
+                            "Paying the invoice: still in flight"
+                        },
+                    )),
+                    _ => unsupported(),
+                }
             }
             #[cfg(feature = "spark-lightning")]
             (Wallet::SparkLightning(w), op) => {

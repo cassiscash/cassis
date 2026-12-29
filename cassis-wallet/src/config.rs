@@ -35,7 +35,7 @@
 //! `citrea`, a Stark key ground from BIP44 under Starknet's on
 //! `starknet-wbtc`, SLIP-10 under Solana's on `solana-wbtc`, bark's own
 //! seed on `bark`, Breez's Spark keys on a
-//! spark-lightning `lightning`, fedimint's own root secret on `fedimint`.
+//! spark-lightning `lightning` and on `spark`, fedimint's own root secret on `fedimint`.
 //! Back this file up, or the mnemonics.
 
 use cassis_core::NetworkId;

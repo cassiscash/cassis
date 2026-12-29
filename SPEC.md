@@ -419,7 +419,7 @@ verify it.
 - Cashu
 - Fedimint
 - Licash (hash locks at a hub)
-- Spark (not yet specified)
+- Spark (an HTLC transfer between users, by its id at the operators)
 - Lightning (hold invoices)
 
 ## 5. Receiving offline

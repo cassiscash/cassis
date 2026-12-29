@@ -1,3 +1,14 @@
 [package]
 name = "cassis-spark"
 edition.workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+bitcoin = { workspace = true }
+cassis-core = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
+tracing = { workspace = true }
+
+# The wallet under Breez's SDK, which needs no API key.
+spark = { workspace = true }
+spark-wallet = { workspace = true }

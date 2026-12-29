@@ -3272,6 +3272,15 @@ dependencies = [
 [[package]]
 name = "cassis-spark"
 version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "bitcoin",
+ "cassis-core",
+ "spark",
+ "spark-wallet",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "cassis-spark-lightning"

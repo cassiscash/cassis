@@ -47,6 +47,13 @@ impl Opener<NetworkConfig> for PreimageOpener {
                         .into(),
                 );
             }
+            if id.kind() == "spark" {
+                return Err(
+                    "spark cannot go through a preimage server: only the payee can verify its \
+                     HTLCs"
+                        .into(),
+                );
+            }
             let settings = config.settings(id, &self.dir)?;
             Ok(Opened {
                 network: cassis_networks::open(id, &settings, &self.span).await?,

@@ -163,6 +163,8 @@ impl NetworkId {
             // One request to the mint, timed by the mint's clock: covers
             // clock skew and short downtime.
             "cashu" => 5 * MINUTE,
+            // One request to the operators, timed by their clock.
+            "spark" => 5 * MINUTE,
             // Contracts expire after a number of bitcoin blocks, which
             // can come early: about four blocks of margin.
             "fedimint" => 40 * MINUTE,
@@ -206,6 +208,9 @@ impl NetworkId {
         match self.kind() {
             // The mint's clock decides, and the refund is one request.
             "cashu" => MINUTE,
+            // The operators take no preimage past the expiry by their
+            // clock, and look for expired HTLCs every minute.
+            "spark" => 5 * MINUTE,
             // The expiry is rounded up to bitcoin blocks, which can come
             // late.
             "fedimint" | "licash" => 60 * MINUTE,
@@ -257,6 +262,8 @@ impl NetworkId {
             "arkade" => 15,
             // Requests to the server, which cosigns.
             "bark" => 5,
+            // Requests to the operators, which cosign.
+            "spark" => 5,
             // The lockup must confirm before the receiver relies on it.
             "bitcoin" => match self.param() {
                 // Mutinynet's blocks come every 30 seconds.
@@ -763,12 +770,8 @@ pub enum HtlcDescriptor {
     /// transactions leading to it. Refund opens after a bitcoin height.
     Bark { vtxos: Vec<String>, target: PubKey },
     /// A Spark HTLC transfer (see `cassis-spark`), locked to a Spark
-    /// address. Not implemented yet.
-    Spark {
-        target: String,
-        expiry_secs: u64,
-        transfer_id: Option<String>,
-    },
+    /// address, by its id at the operators.
+    Spark { transfer_id: String, target: String },
 }
 
 impl HtlcDescriptor {

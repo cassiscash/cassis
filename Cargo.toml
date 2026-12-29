@@ -166,3 +166,5 @@ bark-wallet = { version = "0.9.3", default-features = false, features = ["onchai
 
 # Breez's Spark SDK, with hash-only lightning receives (HODL invoices).
 breez-sdk-spark = { git = "https://github.com/breez/spark-sdk", tag = "0.28.6", features = ["sqlite"] }
+spark = { git = "https://github.com/breez/spark-sdk", tag = "0.28.6" }
+spark-wallet = { git = "https://github.com/breez/spark-sdk", tag = "0.28.6" }
