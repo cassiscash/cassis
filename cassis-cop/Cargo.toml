@@ -7,6 +7,10 @@ edition.workspace = true
 # and a portal that serves pages a host builds. Payments stay the host's:
 # invoices pass through as JSON.
 
+[features]
+# Finds gateways and preimage servers through web pages (`provider`).
+providers = ["dep:reqwest"]
+
 [dependencies]
 async-trait = { workspace = true }
 base64 = { workspace = true }
@@ -14,6 +18,7 @@ cassis-core = { workspace = true, features = ["node"] }
 hypereffect = { workspace = true }
 iroh = { workspace = true }
 rand = { workspace = true }
+reqwest = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "sync"] }

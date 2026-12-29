@@ -14,12 +14,16 @@
 //! * [`serve_portal`] — the wallet as a server: a [`PortalHandler`]
 //!   answers each flow and renders pages as trees on its
 //!   [`PortalFlow`]; only what changed is sent.
+//! * `provider` — where gateways and preimage servers are, by key,
+//!   address or web page, with the `providers` feature.
 //! * [`page`] — pages as JSON, for hosts outside Rust.
 
 mod client;
 mod lines;
 pub mod page;
 mod portal;
+#[cfg(feature = "providers")]
+pub mod provider;
 mod uri;
 
 pub use client::{Mode, OrderFlow, OrderView, Page, PaymentOffer, is_session_not_found};

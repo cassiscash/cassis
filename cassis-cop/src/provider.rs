@@ -1,20 +1,38 @@
 //! Where gateways and preimage servers are, as users type it: a key, the
 //! URI of its role, or a web page that publishes one (`SPEC.md`, 5.2.1).
 
-use crate::error::CassisError;
-use cassis_cop::CopUri;
+use crate::CopUri;
 use cassis_core::rt::{sendable, timeout};
 use cassis_core::transport::PeerAddr;
+use std::fmt;
 use std::time::Duration;
 
-pub(crate) const GATEWAY: &str = "cassis-gateway";
-pub(crate) const PREIMAGE_SERVER: &str = "cassis-preimage-server";
+pub const GATEWAY: &str = "cassis-gateway";
+pub const PREIMAGE_SERVER: &str = "cassis-preimage-server";
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(12);
 /// The link is in the head: what is past this does not matter.
 const MAX_PAGE_BYTES: usize = 256 * 1024;
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_REDIRECTS: usize = 3;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResolveError {
+    /// No address, or a page that has none.
+    Invalid(String),
+    /// The page could not be read: retrying may help.
+    Fetch(String),
+}
+
+impl fmt::Display for ResolveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Invalid(reason) | Self::Fetch(reason) => f.write_str(reason),
+        }
+    }
+}
+
+impl std::error::Error for ResolveError {}
 
 #[derive(Debug, PartialEq)]
 enum Address {
@@ -23,7 +41,7 @@ enum Address {
 }
 
 /// The URI of the server at `peer`, whose `role` is also its scheme.
-pub(crate) fn role_uri(role: &str, peer: &PeerAddr) -> Result<String, String> {
+pub fn role_uri(role: &str, peer: &PeerAddr) -> Result<String, String> {
     let mut uri = CopUri::new(&peer.id.to_string())?;
     uri.relay = peer.relay.clone();
     Ok(uri.to_string().replacen("cop", role, 1))
@@ -61,8 +79,8 @@ fn parse_address(typed: &str, role: &str) -> Result<Address, String> {
 }
 
 /// The server of `role` that `typed` names, fetching its page if needed.
-pub(crate) async fn resolve(typed: &str, role: &str) -> Result<PeerAddr, CassisError> {
-    let url = match parse_address(typed, role).map_err(CassisError::invalid)? {
+pub async fn resolve(typed: &str, role: &str) -> Result<PeerAddr, ResolveError> {
+    let url = match parse_address(typed, role).map_err(ResolveError::Invalid)? {
         Address::Known(address) => return Ok(address),
         Address::Page(url) => url,
     };
@@ -70,8 +88,8 @@ pub(crate) async fn resolve(typed: &str, role: &str) -> Result<PeerAddr, CassisE
         Ok(page) => page,
         Err(_) => Err("no answer".into()),
     };
-    let page = page.map_err(|e| CassisError::network(format!("could not open {url}: {e}")))?;
-    find_link(&page, role).ok_or_else(|| CassisError::invalid(format!("{url} has no {role} link")))
+    let page = page.map_err(|e| ResolveError::Fetch(format!("could not open {url}: {e}")))?;
+    find_link(&page, role).ok_or_else(|| ResolveError::Invalid(format!("{url} has no {role} link")))
 }
 
 #[cfg(not(target_arch = "wasm32"))]

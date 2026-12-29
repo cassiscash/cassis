@@ -33,7 +33,6 @@ mod gateway;
 mod log;
 mod order;
 mod portal;
-mod provider;
 mod types;
 mod wallet;
 

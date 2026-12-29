@@ -31,6 +31,7 @@ mod order_demo;
 mod request;
 mod wallets;
 
+use cassis_cop::provider::{GATEWAY, PREIMAGE_SERVER, resolve};
 use cassis_core::offline::{
     DEFAULT_MIN_FINAL_TIMEOUT_SECS, PayeeGatewayReceiveAuthorization, PreimageGroup,
     endpoint_public_key,
@@ -208,10 +209,10 @@ enum Command {
     /// server groups that logged them, and claim them before they
     /// expire.
     Redeem {
-        /// Only the group of this preimage server; by default every one
-        /// this node receives through.
-        #[arg(long = "preimage-server", visible_alias = "ps", value_name = "ID")]
-        preimage_server: Option<PublicKey>,
+        /// Only the group of this preimage server, named as in
+        /// `authorize`; by default every one this node receives through.
+        #[arg(long = "preimage-server", visible_alias = "ps", value_name = "ADDRESS")]
+        preimage_server: Option<String>,
         #[arg(
             long = "preimage-server-relay",
             visible_alias = "ps-relay",
@@ -269,23 +270,26 @@ enum Command {
 /// The gateway and preimage server group to receive offline through.
 #[derive(clap::Args)]
 struct OfflineArgs {
-    /// Iroh id of a gateway to be paid in this node's place, so this
-    /// node can stay offline. It pays this node on with an HTLC once
-    /// paid.
-    #[arg(long, value_name = "ID", requires = "preimage_servers")]
-    gateway: Option<PublicKey>,
+    /// A gateway to be paid in this node's place, so this node can stay
+    /// offline: its iroh id, its `cassis-gateway://` address, or a web
+    /// address that publishes one. It pays this node on with an HTLC
+    /// once paid.
+    #[arg(long, value_name = "ADDRESS", requires = "preimage_servers")]
+    gateway: Option<String>,
+    /// The relay to reach it through, instead of its address's.
     #[arg(long, value_name = "URL", requires = "gateway")]
     gateway_relay: Option<String>,
-    /// Iroh id of a preimage server of the group that picks the payment
-    /// hash and releases the preimage to the gateway once it paid this
-    /// node. Repeat it for every server of a group of several.
+    /// A preimage server of the group that picks the payment hash and
+    /// releases the preimage to the gateway once it paid this node: its
+    /// iroh id, its `cassis-preimage-server://` address, or a web
+    /// address that publishes one. Repeat it for every server of a group of several.
     #[arg(
         long = "preimage-server",
         visible_alias = "ps",
-        value_name = "ID",
+        value_name = "ADDRESS",
         requires = "gateway"
     )]
-    preimage_servers: Vec<PublicKey>,
+    preimage_servers: Vec<String>,
     /// The relay of each `--preimage-server`, in the same order.
     #[arg(
         long = "preimage-server-relay",
@@ -300,7 +304,7 @@ struct OfflineArgs {
 }
 
 impl OfflineArgs {
-    fn endpoints(self) -> Result<Option<OfflineEndpoints>, String> {
+    async fn endpoints(self) -> Result<Option<OfflineEndpoints>, String> {
         let Some(gateway) = self.gateway else {
             return Ok(None);
         };
@@ -308,24 +312,27 @@ impl OfflineArgs {
             return Err("more --preimage-server-relay than --preimage-server".into());
         }
         let mut relays = self.preimage_server_relays.into_iter();
+        let mut servers = Vec::new();
+        for server in &self.preimage_servers {
+            servers.push(locate(server, PREIMAGE_SERVER, relays.next()).await?);
+        }
         Ok(Some(OfflineEndpoints {
-            gateway: PeerAddr {
-                id: gateway,
-                relay: self.gateway_relay,
-            },
+            gateway: locate(&gateway, GATEWAY, self.gateway_relay).await?,
             preimage_servers: PreimageGroup {
                 threshold: self.preimage_threshold,
-                servers: self
-                    .preimage_servers
-                    .into_iter()
-                    .map(|id| PeerAddr {
-                        id,
-                        relay: relays.next(),
-                    })
-                    .collect(),
+                servers,
             },
         }))
     }
+}
+
+/// The server of `role` that `address` names, through `relay` if given.
+async fn locate(address: &str, role: &str, relay: Option<String>) -> Result<PeerAddr, String> {
+    let found = resolve(address, role).await.map_err(|e| e.to_string())?;
+    Ok(PeerAddr {
+        relay: relay.or(found.relay),
+        ..found
+    })
 }
 
 #[tokio::main]
@@ -441,7 +448,7 @@ async fn run(cli: Cli) -> Result<(), String> {
         } => {
             let networks = parse_networks(&home, &networks)?;
             let expires_at = unix_now() + expires_in;
-            if let Some(endpoints) = offline.endpoints()? {
+            if let Some(endpoints) = offline.endpoints().await? {
                 let opened = home.open_networks(&networks, &span).await?;
                 let transport = Transport::bind_client(home.keys.iroh).await?;
                 let invoice = create_gateway_invoice(
@@ -497,7 +504,8 @@ async fn run(cli: Cli) -> Result<(), String> {
             min_final_timeout,
         } => {
             let endpoints = offline
-                .endpoints()?
+                .endpoints()
+                .await?
                 .ok_or("authorize needs --gateway and --preimage-server")?;
             let providers = FixedProviders {
                 endpoints,
@@ -815,7 +823,7 @@ async fn wait_for_claim(home: &Home, invoice: &Invoice) -> Result<(), String> {
 async fn redeem(
     home: &Home,
     span: &Span,
-    preimage_server: Option<PublicKey>,
+    preimage_server: Option<String>,
     preimage_server_relay: Option<String>,
     since: u64,
 ) -> Result<(), String> {
@@ -873,17 +881,12 @@ async fn redeem(
             (&delegation.authorization).try_into()?,
         );
     }
-    if let Some(id) = preimage_server {
+    if let Some(typed) = preimage_server {
+        let PeerAddr { id, relay } = locate(&typed, PREIMAGE_SERVER, preimage_server_relay).await?;
         groups.retain(|(servers, _)| servers.iter().any(|server| server.id == id));
         if groups.is_empty() {
-            groups.push((
-                vec![PeerAddr {
-                    id,
-                    relay: preimage_server_relay,
-                }],
-                home.config.network_ids()?,
-            ));
-        } else if let Some(relay) = preimage_server_relay {
+            groups.push((vec![PeerAddr { id, relay }], home.config.network_ids()?));
+        } else if let Some(relay) = relay {
             for (servers, _) in &mut groups {
                 for server in servers.iter_mut().filter(|server| server.id == id) {
                     server.relay = Some(relay.clone());

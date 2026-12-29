@@ -1,6 +1,7 @@
 //! The one error every call returns: a kind to branch on and a message
 //! to show, instead of nested error chains.
 
+use cassis_cop::provider::ResolveError;
 use cassis_core::NetworkError;
 
 #[derive(Debug, thiserror::Error)]
@@ -61,6 +62,15 @@ impl CassisError {
     pub(crate) fn state(message: impl std::fmt::Display) -> Self {
         Self::State {
             message: message.to_string(),
+        }
+    }
+}
+
+impl From<ResolveError> for CassisError {
+    fn from(error: ResolveError) -> Self {
+        match error {
+            ResolveError::Invalid(message) => Self::Invalid { message },
+            ResolveError::Fetch(message) => Self::Network { message },
         }
     }
 }

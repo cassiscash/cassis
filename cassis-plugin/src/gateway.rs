@@ -8,13 +8,13 @@
 
 use crate::cassis::{Inner, lock};
 use crate::error::CassisError;
-use crate::provider::{GATEWAY, PREIMAGE_SERVER, resolve, role_uri};
 use crate::types::{
     GatewayAccount, GatewayLink, GatewayProfile, GatewayProviders, GatewayStatus, InvoiceRequest,
     InvoiceSummary, parse_network,
 };
 use async_trait::async_trait;
 use cassis_cop::CopUri;
+use cassis_cop::provider::{GATEWAY, PREIMAGE_SERVER, resolve, role_uri};
 use cassis_core::network::{
     Htlc, HtlcDescriptor, HtlcReceiver, InvoiceTarget, Network, NetworkError, NetworkId,
     OutgoingState,
