@@ -107,7 +107,7 @@ upfront fees are not part of the HTLC amounts.
 
 The defaults are the claim cost of `from` for `conditional_incoming_fee`,
 the funding and refund costs of `to` for `upfront_always_outgoing_fee`
-and `upfront_failure_fee`, and 10 ppm per hour for `upfront_hold_fee`. A
+and `upfront_failure_fee`, and 0 ppm per hour for `upfront_hold_fee`. A
 hop from or to Lightning charges nothing upfront by default: its
 `conditional_incoming_fee` covers the funding cost too.
 

@@ -52,8 +52,8 @@ pub const WAIT_PENALTY_MSAT_PER_SEC: u64 = 300;
 pub const UPFRONT_FEE_WEIGHT: (u64, u64) = (6, 5);
 
 /// Default hold fee, in ppm of the amount forwarded per hour locked:
-/// about 9% a year.
-pub const DEFAULT_UPFRONT_HOLD_FEE_PPM_PER_HOUR: u64 = 10;
+/// none.
+pub const DEFAULT_UPFRONT_HOLD_FEE_PPM_PER_HOUR: u64 = 0;
 
 /// Relays route announcements are published to and fetched from.
 pub const DEFAULT_NOSTR_RELAYS: &[&str] = &["wss://nostr.wine"];

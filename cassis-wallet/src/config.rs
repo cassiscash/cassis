@@ -9,7 +9,7 @@
 //! max_fee_ppm = 20000              # proportional fee above 2%
 //! max_fixed_fee_multiple = 3       # base fee + 1.2 * upfront fee above 3 times
 //!                                  # the hop's default fixed fees
-//! max_hold_fee_ppm_per_hour = 50   # fee for the time funds are locked
+//! max_hold_fee_ppm_per_hour = 0    # fee for the time funds are locked
 //!
 //! [networks."cashu::mint.example"]
 //! mnemonic = "twelve words ..."    # wallet on this network, 12 or 24 words
@@ -327,7 +327,7 @@ mnemonic = "{mnemonic}"
 # max_fee_ppm = 20000              # 2%
 # max_fixed_fee_multiple = 3       # base fee + 1.2 * upfront fee, against the
 #                                  # default base fee of the hop's outgoing network
-# max_hold_fee_ppm_per_hour = 50   # fee for the time funds are locked
+# max_hold_fee_ppm_per_hour = 0    # fee for the time funds are locked
 
 # One table per network, with the 12 or 24 words its wallet is restored
 # from, e.g.:

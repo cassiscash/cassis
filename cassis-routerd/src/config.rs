@@ -28,7 +28,7 @@
 //! conditional_relative_fee_ppm = 500  # in the HTLC, of what the hop forwards
 //! # upfront_always_outgoing_fee_msat = 2000  # from payers' upfront credits; else funding on `to`
 //! # upfront_failure_fee_msat = 0     # likewise, given back once the hop settles; else refunding on `to`
-//! # upfront_hold_fee_ppm_per_hour = 10  # likewise, for the time the hop is held
+//! # upfront_hold_fee_ppm_per_hour = 0   # likewise, for the time the hop is held
 //! # incoming_delta_secs = 3600     # else what the two networks need
 //! # test_money = true
 //!
@@ -342,7 +342,7 @@ fn write_new(path: &Path) -> Result<(), String> {
 # conditional_relative_fee_ppm = 500  # in the HTLC, of what the hop forwards
 # upfront_always_outgoing_fee_msat = 2000  # from payers' upfront credits; else funding on `to`
 # upfront_failure_fee_msat = 0     # likewise, given back once the hop settles; else refunding on `to`
-# upfront_hold_fee_ppm_per_hour = 10  # likewise, for the time the hop is held
+# upfront_hold_fee_ppm_per_hour = 0   # likewise, for the time the hop is held
 # test_money = true
 #
 # The admin interface: open over HTTP on loopback, and over iroh to the
