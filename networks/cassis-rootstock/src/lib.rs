@@ -23,10 +23,11 @@ use alloy::eips::BlockNumberOrTag;
 use alloy::network::{Ethereum, EthereumWallet, TransactionResponse as _};
 use alloy::primitives::{Address, B256, U256};
 use alloy::providers::{Provider, ProviderBuilder};
-use alloy::rpc::types::eth::{Filter, TransactionRequest};
+use alloy::rpc::types::eth::{Filter, TransactionReceipt, TransactionRequest};
 use alloy::signers::local::PrivateKeySigner;
 use alloy::sol;
 use alloy::sol_types::{SolCall, SolEvent};
+use alloy::transports::TransportError;
 use alloy::transports::http::reqwest::Url;
 use async_trait::async_trait;
 use cassis_core::keys::{Mnemonic, bip44_key};
@@ -34,6 +35,7 @@ use cassis_core::{
     Bytes32, Htlc, HtlcDescriptor, InvoiceTarget, Network, NetworkError, NetworkId, OutgoingState,
     PubKey, unix_now,
 };
+use futures::{StreamExt, TryStreamExt, stream};
 use std::str::FromStr;
 use std::time::Duration;
 use tokio::sync::Mutex;
@@ -45,7 +47,8 @@ sol! {
         event Lockup(
             bytes32 indexed preimageHash,
             uint256 amount,
-            address indexed claimAddress,
+            address claimAddress,
+            address indexed refundAddress,
             uint256 timelock
         );
 
@@ -125,9 +128,15 @@ pub const LOCK_MARGIN_BLOCKS: u64 = 10;
 const WEI_PER_RBTC: u128 = 1_000_000_000_000_000_000;
 const MSAT_PER_RBTC: u128 = 100_000_000_000;
 
-/// How far before an HTLC's timelock its lock can lie, when searching
-/// the contract's events for it (one day of blocks).
-pub const MAX_LOCK_BLOCKS: u64 = 24 * 60 * 60 / RSK_FAST_BLOCK_SECS;
+/// How far before an HTLC's timelock its lock can lie: where the search
+/// for its outcome ends if it does not come across the lock.
+pub const MAX_LOCK_BLOCKS: u64 = 31 * 24 * 60 * 60 / RSK_FAST_BLOCK_SECS;
+/// Blocks per `eth_getLogs` request, as nodes limit them.
+const LOG_BLOCKS: u64 = 2_000;
+/// Blocks fetched at a time when scanning them.
+const PARALLEL_BLOCKS: usize = 8;
+/// Attempts at each request of a search, which starts over if one fails.
+const SEARCH_ATTEMPTS: u32 = 8;
 
 /// The public node and the EtherSwap contract of `rootstock` or
 /// `rootstock::testnet`.
@@ -164,7 +173,7 @@ pub fn min_timelock(tip_block: u64, expiry: u64) -> u64 {
             .div_ceil(RSK_FAST_BLOCK_SECS)
 }
 
-fn rpc_error(context: &str) -> impl Fn(alloy::transports::TransportError) -> NetworkError + '_ {
+fn rpc_error(context: &str) -> impl Fn(TransportError) -> NetworkError + '_ {
     move |e| NetworkError::network(format!("{context}: {e}"))
 }
 
@@ -313,107 +322,159 @@ pub async fn swap_outcome(
     if swap_exists(provider, contract, htlc.payment_hash, swap).await? {
         return Ok(OutgoingState::Pending);
     }
-    let filter = Filter::new()
-        .address(contract)
-        .topic1(B256::from(htlc.payment_hash.0))
-        .from_block(BlockNumberOrTag::Number(
-            swap.timelock.saturating_sub(MAX_LOCK_BLOCKS),
-        ));
-    let logs = match provider.get_logs(&filter).await {
-        Ok(logs) => logs,
-        Err(error)
-            if error
-                .as_error_resp()
-                .is_some_and(|response| response.code == METHOD_NOT_FOUND) =>
-        {
-            return swap_outcome_without_logs(provider, contract, htlc, swap).await;
-        }
-        Err(error) => return Err(rpc_error("logs")(error)),
-    };
-    let mut refunded = false;
-    for log in logs {
-        match log.topic0() {
-            Some(topic) if *topic == IEtherSwap::Claim::SIGNATURE_HASH => {
-                let claim = log
-                    .log_decode::<IEtherSwap::Claim>()
-                    .map_err(NetworkError::network)?;
-                let preimage = Bytes32(claim.inner.data.preimage.0);
-                if htlc.payment_hash.matches_preimage(&preimage) {
-                    return Ok(OutgoingState::Claimed(preimage));
-                }
-            }
-            Some(topic) if *topic == IEtherSwap::Refund::SIGNATURE_HASH => refunded = true,
-            _ => {}
-        }
-    }
-    if refunded {
-        return Ok(OutgoingState::Refunded);
-    }
-    Err(NetworkError::network(format!(
-        "lock of {} is gone but the node shows no claim or refund of it",
-        htlc.payment_hash.short()
-    )))
-}
-
-/// [`swap_outcome`] of a lock the contract no longer holds, on nodes
-/// without `eth_getLogs`: any `claim` revealing the preimage, else
-/// the successful `refund` of this very swap, found scanning back from
-/// the tip.
-async fn swap_outcome_without_logs(
-    provider: &dyn Provider,
-    contract: Address,
-    htlc: &Htlc,
-    swap: &Swap,
-) -> Result<OutgoingState, NetworkError> {
     let tip = provider
         .get_block_number()
         .await
         .map_err(rpc_error("block number"))?;
     let oldest = swap.timelock.saturating_sub(MAX_LOCK_BLOCKS);
     let mut refunded = false;
-    for number in (oldest..=tip).rev() {
-        let block = provider
-            .get_block_by_number(BlockNumberOrTag::Number(number))
-            .full()
-            .await
-            .map_err(rpc_error("block"))?
-            .ok_or_else(|| NetworkError::network(format!("block {number} not found")))?;
+    let mut to = tip;
+    while to >= oldest {
+        let from = to.saturating_sub(LOG_BLOCKS - 1).max(oldest);
+        let filter = Filter::new()
+            .address(contract)
+            .topic1(B256::from(htlc.payment_hash.0))
+            .from_block(from)
+            .to_block(to);
+        let logs = match provider.get_logs(&filter).await {
+            Ok(logs) => logs,
+            Err(error)
+                if error
+                    .as_error_resp()
+                    .is_some_and(|response| response.code == METHOD_NOT_FOUND) =>
+            {
+                return swap_outcome_without_logs(provider, contract, htlc, swap, tip).await;
+            }
+            Err(error) => return Err(rpc_error("logs")(error)),
+        };
+        let mut locked = false;
+        for log in logs {
+            match log.topic0() {
+                Some(topic) if *topic == IEtherSwap::Claim::SIGNATURE_HASH => {
+                    let claim = log
+                        .log_decode::<IEtherSwap::Claim>()
+                        .map_err(NetworkError::network)?;
+                    let preimage = Bytes32(claim.inner.data.preimage.0);
+                    if htlc.payment_hash.matches_preimage(&preimage) {
+                        return Ok(OutgoingState::Claimed(preimage));
+                    }
+                }
+                Some(topic) if *topic == IEtherSwap::Refund::SIGNATURE_HASH => refunded = true,
+                Some(topic) if *topic == IEtherSwap::Lockup::SIGNATURE_HASH => {
+                    let lock = log
+                        .log_decode::<IEtherSwap::Lockup>()
+                        .map_err(NetworkError::network)?;
+                    let terms = &lock.inner.data;
+                    locked |= terms.amount == swap.amount_wei
+                        && terms.claimAddress == swap.claim_address
+                        && terms.refundAddress == swap.refund_address
+                        && terms.timelock == U256::from(swap.timelock);
+                }
+                _ => {}
+            }
+        }
+        if locked || from == 0 {
+            break;
+        }
+        to = from - 1;
+    }
+    if refunded {
+        return Ok(OutgoingState::Refunded);
+    }
+    Err(no_outcome(htlc))
+}
+
+/// The answer to `request`, tried again while it fails or is empty.
+async fn persistently<T, F>(context: &str, request: impl Fn() -> F) -> Result<T, NetworkError>
+where
+    F: Future<Output = Result<Option<T>, TransportError>>,
+{
+    let mut attempt = 1;
+    loop {
+        let error = match request().await {
+            Ok(Some(answer)) => return Ok(answer),
+            Ok(None) => NetworkError::network(format!("{context}: not found")),
+            Err(error) => rpc_error(context)(error),
+        };
+        if attempt == SEARCH_ATTEMPTS {
+            return Err(error);
+        }
+        tokio::time::sleep(Duration::from_millis(125 << attempt)).await;
+        attempt += 1;
+    }
+}
+
+async fn receipt(provider: &dyn Provider, hash: B256) -> Result<TransactionReceipt, NetworkError> {
+    persistently("receipt", || async move {
+        provider.get_transaction_receipt(hash).await
+    })
+    .await
+}
+
+fn no_outcome(htlc: &Htlc) -> NetworkError {
+    NetworkError::network(format!(
+        "lock of {} is gone but the node shows no claim or refund of it",
+        htlc.payment_hash.short()
+    ))
+}
+
+/// [`swap_outcome`] of a lock the contract no longer holds, on nodes
+/// without `eth_getLogs`: scans back from `tip` to the lock for a `claim`
+/// revealing the preimage or the successful `refund` of this very swap.
+async fn swap_outcome_without_logs(
+    provider: &dyn Provider,
+    contract: Address,
+    htlc: &Htlc,
+    swap: &Swap,
+    tip: u64,
+) -> Result<OutgoingState, NetworkError> {
+    let oldest = swap.timelock.saturating_sub(MAX_LOCK_BLOCKS);
+    let mut blocks = stream::iter((oldest..=tip).rev())
+        .map(|number| {
+            persistently("block", move || async move {
+                provider
+                    .get_block_by_number(BlockNumberOrTag::Number(number))
+                    .full()
+                    .await
+            })
+        })
+        .buffered(PARALLEL_BLOCKS);
+    while let Some(block) = blocks.try_next().await? {
+        let mut locked = false;
         for tx in block.transactions.txns() {
             if tx.to() != Some(contract) {
                 continue;
             }
+            let hash = *tx.inner.tx_hash();
             if let Ok(claim) = IEtherSwap::claimCall::abi_decode(tx.input()) {
                 let preimage = Bytes32(claim.preimage.0);
                 if htlc.payment_hash.matches_preimage(&preimage) {
                     return Ok(OutgoingState::Claimed(preimage));
                 }
+            } else if tx.from() != swap.refund_address {
+                continue;
             } else if let Ok(refund) = IEtherSwap::refundCall::abi_decode(tx.input()) {
-                // The refund of another swap under the same hash is
-                // not ours.
-                if refunded
-                    || refund.preimageHash.0 != htlc.payment_hash.0
-                    || refund.amount != swap.amount_wei
-                    || refund.claimAddress != swap.claim_address
-                    || refund.timelock != U256::from(swap.timelock)
-                    || tx.from() != swap.refund_address
+                if refund.preimageHash.0 == htlc.payment_hash.0
+                    && refund.amount == swap.amount_wei
+                    && refund.claimAddress == swap.claim_address
+                    && refund.timelock == U256::from(swap.timelock)
+                    && receipt(provider, hash).await?.status()
                 {
-                    continue;
+                    return Ok(OutgoingState::Refunded);
                 }
-                let receipt = provider
-                    .get_transaction_receipt(*tx.inner.tx_hash())
-                    .await
-                    .map_err(rpc_error("receipt"))?;
-                refunded = receipt.is_some_and(|receipt| receipt.status());
+            } else if let Ok(lock) = IEtherSwap::lockCall::abi_decode(tx.input()) {
+                locked |= lock.preimageHash.0 == htlc.payment_hash.0
+                    && tx.value() == swap.amount_wei
+                    && lock.claimAddress == swap.claim_address
+                    && lock.timelock == U256::from(swap.timelock)
+                    && receipt(provider, hash).await?.status();
             }
         }
+        if locked {
+            break;
+        }
     }
-    if refunded {
-        return Ok(OutgoingState::Refunded);
-    }
-    Err(NetworkError::network(format!(
-        "lock of {} is gone but no claim or refund of it since block {oldest}",
-        htlc.payment_hash.short()
-    )))
+    Err(no_outcome(htlc))
 }
 
 pub struct RootstockAdapter {

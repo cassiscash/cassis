@@ -3214,6 +3214,7 @@ dependencies = [
  "alloy",
  "async-trait",
  "cassis-core",
+ "futures",
  "secp256k1 0.33.1",
  "tokio",
  "tracing",

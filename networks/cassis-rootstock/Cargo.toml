@@ -6,6 +6,7 @@ edition.workspace = true
 alloy = { workspace = true }
 async-trait = { workspace = true }
 cassis-core = { workspace = true }
+futures = { workspace = true }
 # Normalizes the key to its even-Y form so the x-only identity maps to
 # one EVM address (see `normalized_key`).
 secp256k1 = { workspace = true }
