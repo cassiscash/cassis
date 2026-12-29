@@ -24,7 +24,9 @@
 //! from credits the payer holds with it, for every hop it EXECUTEs
 //! and funds an outgoing HTLC for, whether the payment then succeeds or
 //! not (see [`FailReason::keeps_upfront_fee`]), less the failure fee
-//! ([`UpfrontTerms::failure_fee_msat`]) once the hop settles.
+//! ([`UpfrontTerms::failure_fee_msat`]) and the part of the hold fee
+//! ([`UpfrontTerms::hold_fee_msat`]) for the time left once the hop
+//! settles.
 //! PREPARE answers with the payer's credits ([`Prepared::upfront`]) and,
 //! when they fall short, with what adding to them takes: the payer pays
 //! the router an invoice it builds itself from an [`UpfrontMetadata`]
@@ -53,7 +55,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::fmt;
 
 /// Protocol identifier of the payment requests (see [`Hop`]).
-pub const ALPN: &[u8] = b"cassis-hop/12";
+pub const ALPN: &[u8] = b"cassis-hop/13";
 
 /// The payment requests between payers, routers and payees, on
 /// [`ALPN`].
@@ -910,6 +912,12 @@ pub struct UpfrontTerms {
     /// so it is given back to the credits as soon as the router learns
     /// the preimage, since a hop that settles never refunds.
     pub failure_fee_msat: u64,
+    /// What EXECUTE charges on top, in msat, for locking the router's
+    /// funds until the outgoing expiry, at most the announced
+    /// `upfront_hold_fee` for that long. Once the router learns the
+    /// preimage it gives back the part for the time left.
+    #[serde(default)]
+    pub hold_fee_msat: u64,
     /// The payer's credits with the router, in msat: what it bought,
     /// less what the hops it EXECUTEd were charged. The PREPAREs still
     /// waiting for their EXECUTE hold their upfront fee out of them
@@ -927,10 +935,11 @@ pub struct UpfrontTerms {
 }
 
 impl UpfrontTerms {
-    /// What EXECUTE charges from the credits: both fees.
+    /// What EXECUTE charges from the credits: all three fees.
     pub fn fee_msat(&self) -> u64 {
         self.always_outgoing_fee_msat
             .saturating_add(self.failure_fee_msat)
+            .saturating_add(self.hold_fee_msat)
     }
 
     /// What to pay the router to add `amount_msat` to the payer's
@@ -1181,6 +1190,7 @@ mod tests {
         let terms = UpfrontTerms {
             always_outgoing_fee_msat: 800,
             failure_fee_msat: 200,
+            hold_fee_msat: 0,
             credits_msat: 0,
             payment_hash: Some(issued.preimage(&[9; 32]).sha256()),
             payment_metadata: Some(encoded),

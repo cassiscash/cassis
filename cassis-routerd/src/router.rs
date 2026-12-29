@@ -15,7 +15,9 @@
 //! the credits, or names an upfront payment to buy more with; EXECUTE
 //! charges them, and a hop failing before it funds the outgoing HTLC
 //! gives them back ([`FailReason::keeps_upfront_fee`]), one learning the
-//! preimage its failure fee. A PREPARE may also ask for an upfront
+//! preimage its failure fee and the hold fee
+//! ([`RouteOffer::upfront_hold_fee_ppm_per_hour`]) of the time left. A
+//! PREPARE may also ask for an upfront
 //! refueling: more in the incoming HTLC than the hop needs, credited
 //! to the payer once the hop learns the preimage. Upfront
 //! payments are paid to this node as invoices it keeps no record of,
@@ -24,8 +26,8 @@
 //! those interrupted.
 
 use crate::db::{
-    Account, AccountKey, Attempt, AttemptOutcome, Credited, Db, Hop, HopId, HopState,
-    UpfrontClaim, UpfrontClaimHash, UpfrontPayment, UpfrontPaymentHash,
+    Account, AccountKey, Attempt, AttemptOutcome, Charge, ChargeId, Credited, Db, Hop, HopId,
+    HopState, UpfrontClaim, UpfrontClaimHash, UpfrontPayment, UpfrontPaymentHash, WriteTx,
 };
 use async_trait::async_trait;
 use cassis_core::network::{Htlc, InvoiceTarget, Network, NetworkId};
@@ -89,6 +91,10 @@ pub struct RouteOffer {
     /// but given back once the hop settles: what refunding the outgoing
     /// HTLC would have cost.
     pub upfront_failure_fee_msat: u64,
+    /// Charged likewise, in ppm of the amount forwarded per hour until
+    /// the outgoing expiry; the part for the time left is given back once
+    /// the hop settles.
+    pub upfront_hold_fee_ppm_per_hour: u64,
 }
 
 impl RouteOffer {
@@ -100,15 +106,20 @@ impl RouteOffer {
     }
 
     /// `from -> to` at the default fees, on the default relays: the
-    /// claim cost of `from` as the base fee, and the funding and refund
-    /// costs of `to` upfront.
+    /// claim cost of `from` as the base fee, and the funding, refund and
+    /// hold costs of `to` upfront.
     pub fn new(from: NetworkId, to: NetworkId) -> Self {
         Self {
-            conditional_incoming_fee_msat: routing::default_conditional_incoming_fee_msat(&from),
-            upfront_always_outgoing_fee_msat: routing::default_upfront_always_outgoing_fee_msat(
-                &to,
+            conditional_incoming_fee_msat: routing::default_conditional_incoming_fee_msat(
+                &from, &to,
             ),
-            upfront_failure_fee_msat: routing::default_upfront_failure_fee_msat(&to),
+            upfront_always_outgoing_fee_msat: routing::default_upfront_always_outgoing_fee_msat(
+                &from, &to,
+            ),
+            upfront_failure_fee_msat: routing::default_upfront_failure_fee_msat(&from, &to),
+            upfront_hold_fee_ppm_per_hour: routing::default_upfront_hold_fee_ppm_per_hour(
+                &from, &to,
+            ),
             from,
             to,
             conditional_relative_fee_ppm: 500,
@@ -181,6 +192,10 @@ struct Reservation {
     upfront_always_outgoing_fee_msat: u64,
     /// What it charges on top, given back once the hop settles.
     upfront_failure_fee_msat: u64,
+    /// What it charges for holding the hop, until the outgoing expiry
+    /// `hold_secs` away.
+    upfront_hold_fee_msat: u64,
+    hold_secs: u64,
     /// Held out of the payer's credits, which covered it at PREPARE.
     hold_msat: u64,
     expires_at: u64,
@@ -332,6 +347,7 @@ impl Router {
                 conditional_relative_fee_ppm: route.conditional_relative_fee_ppm,
                 upfront_always_outgoing_fee_msat: route.upfront_always_outgoing_fee_msat,
                 upfront_failure_fee_msat: route.upfront_failure_fee_msat,
+                upfront_hold_fee_ppm_per_hour: route.upfront_hold_fee_ppm_per_hour,
                 incoming_delta_secs: route.incoming_delta_secs(incoming.as_ref()),
                 min_htlc_msat: incoming.min_htlc_msat().max(outgoing.min_htlc_msat()),
                 test_money: route.test_money,
@@ -431,8 +447,15 @@ impl Router {
         );
         let upfront_always_outgoing_fee_msat = route.upfront_always_outgoing_fee_msat;
         let upfront_failure_fee_msat = route.upfront_failure_fee_msat;
-        let upfront_fee_msat =
-            upfront_always_outgoing_fee_msat.saturating_add(upfront_failure_fee_msat);
+        let hold_secs = prepare.outgoing_expiry.saturating_sub(now);
+        let upfront_hold_fee_msat = routing::hold_fee_msat(
+            route.upfront_hold_fee_ppm_per_hour,
+            prepare.outgoing_amount_msat,
+            hold_secs,
+        );
+        let upfront_fee_msat = upfront_always_outgoing_fee_msat
+            .saturating_add(upfront_failure_fee_msat)
+            .saturating_add(upfront_hold_fee_msat);
         // The refueling is not ours to keep as a fee, nor to forward.
         let paid = prepare.amount_msat - prepare.outgoing_amount_msat;
         if paid < prepare.upfront_refueling_msat.saturating_add(fee) {
@@ -516,6 +539,8 @@ impl Router {
                     answer: None,
                     upfront_always_outgoing_fee_msat,
                     upfront_failure_fee_msat,
+                    upfront_hold_fee_msat,
+                    hold_secs,
                     hold_msat: 0,
                     expires_at: now + RESERVATION_TTL_SECS,
                 },
@@ -578,6 +603,7 @@ impl Router {
                     upfront: UpfrontTerms {
                         always_outgoing_fee_msat: upfront_always_outgoing_fee_msat,
                         failure_fee_msat: upfront_failure_fee_msat,
+                        hold_fee_msat: upfront_hold_fee_msat,
                         credits_msat: credits,
                         payment_hash: upfront_payment.as_ref().map(|(hash, _)| *hash),
                         payment_metadata: upfront_payment.map(|(_, metadata)| metadata),
@@ -646,7 +672,7 @@ impl Router {
     /// Turn the reservation of `execute` into a journaled hop and
     /// forward it in the background.
     async fn start_hop(&self, execute: Execute, peer: PublicKey) -> Result<(), String> {
-        let (prepare, target, upfront_always_outgoing_fee_msat, upfront_failure_fee_msat) = {
+        let reservation = {
             let mut reservations = self.0.reservations.lock().await;
             match reservations.get(&execute.operation_id) {
                 Some(reservation)
@@ -655,16 +681,12 @@ impl Router {
                         && reservation.answer.is_some() => {}
                 _ => return Err("no matching PREPARE".into()),
             }
-            let reservation = reservations
+            reservations
                 .remove(&execute.operation_id)
-                .expect("checked above");
-            (
-                reservation.prepare,
-                reservation.answer.expect("checked above").target,
-                reservation.upfront_always_outgoing_fee_msat,
-                reservation.upfront_failure_fee_msat,
-            )
+                .expect("checked above")
         };
+        let target = reservation.answer.expect("checked above").target;
+        let prepare = reservation.prepare;
         let checked = if prepare.outgoing_expiry <= unix_now() {
             Err("outgoing expiry passed before EXECUTE")
         } else if !execute.incoming_descriptor.pays(&target) {
@@ -707,12 +729,26 @@ impl Router {
             incoming_network: hop.incoming_network.clone(),
             outgoing_network: hop.outgoing_network.clone(),
             amount_msat: prepare.amount_msat,
-            upfront_fee_msat: upfront_always_outgoing_fee_msat
-                .saturating_add(upfront_failure_fee_msat),
-            upfront_refund_msat: upfront_failure_fee_msat,
+            upfront_fee_msat: reservation
+                .upfront_always_outgoing_fee_msat
+                .saturating_add(reservation.upfront_failure_fee_msat)
+                .saturating_add(reservation.upfront_hold_fee_msat),
+            upfront_refund_msat: reservation
+                .upfront_failure_fee_msat
+                .saturating_add(reservation.upfront_hold_fee_msat),
             upfront_refueling_msat: prepare.upfront_refueling_msat,
             outcome: AttemptOutcome::InFlight,
             at: hop.created_at,
+        };
+        let charge = Charge {
+            operation_id: ChargeId(attempt.operation_id),
+            payer: hop.owner,
+            charged_msat: attempt.upfront_fee_msat,
+            given_back_msat: 0,
+            hold_fee_msat: reservation.upfront_hold_fee_msat,
+            hold_secs: reservation.hold_secs,
+            funded_at: None,
+            closed: false,
         };
         // The upfront fee is charged as the hop is journaled, or neither.
         let charged = self.db().write(|tx| {
@@ -724,6 +760,7 @@ impl Router {
                 return Ok(Err(error));
             }
             tx.accounts().upsert(&account)?;
+            tx.charges().insert(&charge)?;
             tx.hops().insert(&hop)?;
             Ok::<_, orangedb::Error>(Ok(()))
         });
@@ -830,7 +867,14 @@ impl Router {
                 let sent = sent(descriptor);
                 hop.outgoing = Some((&sent).into());
                 hop.state = HopState::Forwarded;
-                if let Err(error) = self.db().hops().update(&hop) {
+                let funded = self.db().write(|tx| {
+                    if let Some(mut charge) = tx.charges().get(ChargeId(hop.operation_id.0))? {
+                        charge.funded_at = Some(unix_now());
+                        tx.charges().update(&charge)?;
+                    }
+                    tx.hops().update(&hop)
+                });
+                if let Err(error) = funded {
                     error!(
                         "journaling forwarded hop {}: {error}; check {network} for a lock to \
                          {sent:?}",
@@ -891,10 +935,14 @@ impl Router {
         };
         let journaled = self.db().write(|tx| {
             tx.hops().update(&ended)?;
+            if ended.state == HopState::Settled {
+                give_back(tx, hop, Settling::Settles)?;
+            } else if refund {
+                give_back(tx, hop, Settling::NeverFunded)?;
+            } else {
+                give_back(tx, hop, Settling::Failed)?;
+            }
             if let Some(mut account) = tx.accounts().get(AccountKey(hop.owner))? {
-                if refund {
-                    account.refund(hop.operation_id.0);
-                }
                 account.ended(hop.operation_id.0, outcome);
                 tx.accounts().update(&account)?;
             }
@@ -950,15 +998,11 @@ impl Router {
 
     /// Journal the preimage `hop` just learned, giving its payer the
     /// refund part of the upfront fee back: the hop settles, so its
-    /// outgoing HTLC is never refunded.
+    /// outgoing HTLC is never refunded, nor held any longer.
     fn save_preimage(&self, hop: &Hop) {
         let saved = self.db().write(|tx| {
             tx.hops().update(hop)?;
-            if let Some(mut account) = tx.accounts().get(AccountKey(hop.owner))? {
-                account.settling(hop.operation_id.0);
-                tx.accounts().update(&account)?;
-            }
-            Ok::<_, orangedb::Error>(())
+            give_back(tx, hop, Settling::Settles)
         });
         if let Err(error) = saved {
             warn!("saving hop {}: {error}", OperationId(hop.operation_id.0));
@@ -1213,6 +1257,47 @@ impl Router {
             ),
         }
     }
+}
+
+/// How a hop ends for its payer's credits.
+enum Settling {
+    Settles,
+    NeverFunded,
+    Failed,
+}
+
+/// Give the payer of `hop` back what it is due, once.
+fn give_back(tx: &WriteTx, hop: &Hop, how: Settling) -> orangedb::Result<()> {
+    let id = hop.operation_id.0;
+    let charge = tx.charges().get(ChargeId(id))?;
+    if charge.as_ref().is_some_and(|charge| charge.closed) {
+        return Ok(());
+    }
+    let mut given_back_msat = 0;
+    if let Some(mut account) = tx.accounts().get(AccountKey(hop.owner))? {
+        given_back_msat = match how {
+            Settling::Settles => {
+                let held_msat = charge.as_ref().map_or(0, |charge| {
+                    let since = charge.funded_at.unwrap_or(hop.created_at);
+                    routing::held_fee_msat(
+                        charge.hold_fee_msat,
+                        charge.hold_secs,
+                        unix_now().saturating_sub(since),
+                    )
+                });
+                account.settling(id, held_msat)
+            }
+            Settling::NeverFunded => account.refund(id),
+            Settling::Failed => 0,
+        };
+        tx.accounts().update(&account)?;
+    }
+    if let Some(mut charge) = charge {
+        charge.given_back_msat = given_back_msat;
+        charge.closed = true;
+        tx.charges().update(&charge)?;
+    }
+    Ok(())
 }
 
 /// Receives the upfront payments payers buy credits with: invoices this

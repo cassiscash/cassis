@@ -90,6 +90,7 @@ fn route_values(route: &RouteConfig) -> Value {
         "conditional_relative_fee_ppm": route.conditional_relative_fee_ppm,
         "upfront_always_outgoing_fee_msat": route.upfront_always_outgoing_fee_msat(),
         "upfront_failure_fee_msat": route.upfront_failure_fee_msat(),
+        "upfront_hold_fee_ppm_per_hour": route.upfront_hold_fee_ppm_per_hour(),
         "incoming_delta_secs": route.incoming_delta_secs,
         "test_money": route.test_money,
     })
@@ -113,10 +114,11 @@ pub fn new_drafts(config: &Config) -> Map<String, Value> {
         json!({
             "from": from,
             "to": to,
-            "conditional_incoming_fee_msat": fee(|from, _| routing::default_conditional_incoming_fee_msat(from)),
+            "conditional_incoming_fee_msat": fee(routing::default_conditional_incoming_fee_msat),
             "conditional_relative_fee_ppm": 500,
-            "upfront_always_outgoing_fee_msat": fee(|_, to| routing::default_upfront_always_outgoing_fee_msat(to)),
-            "upfront_failure_fee_msat": fee(|_, to| routing::default_upfront_failure_fee_msat(to)),
+            "upfront_always_outgoing_fee_msat": fee(routing::default_upfront_always_outgoing_fee_msat),
+            "upfront_failure_fee_msat": fee(routing::default_upfront_failure_fee_msat),
+            "upfront_hold_fee_ppm_per_hour": fee(routing::default_upfront_hold_fee_ppm_per_hour),
             "test_money": false,
         }),
     );
@@ -330,6 +332,11 @@ fn fees(el: &str, d: &str) -> Node {
             format!("{el}upfront_failure_fee_msat"),
             "Upfront failure fee, given back on success (msat)",
             &format!("{d}upfront_failure_fee_msat"),
+        ),
+        number(
+            format!("{el}upfront_hold_fee_ppm_per_hour"),
+            "Upfront hold fee, for the time held (ppm per hour)",
+            &format!("{d}upfront_hold_fee_ppm_per_hour"),
         ),
     ])
 }

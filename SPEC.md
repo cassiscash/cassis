@@ -32,7 +32,7 @@ same key for the whole payment.
 
 ## 2. Transport
 
-Peers talk over iroh with the ALPN `cassis-hop/12`. Each request is one
+Peers talk over iroh with the ALPN `cassis-hop/13`. Each request is one
 JSON message on its own stream, answered by exactly one response.
 
 A payment over a route of `n` routers runs:
@@ -60,7 +60,7 @@ TODO: the exact JSON shape of each request and response.
 
 ### 2.1 Fees
 
-A route announces its fees in four tags, all in msat but the last:
+A route announces its fees in five tags, in msat unless noted:
 
 - `conditional_incoming_fee`: taken in the HTLC, so only when the
   payment succeeds; by default it covers claiming the incoming HTLC;
@@ -73,13 +73,25 @@ A route announces its fees in four tags, all in msat but the last:
   outgoing HTLC;
 - `upfront_failure_fee`: charged like the one above, but given back
   once the hop settles; by default it covers refunding the outgoing
-  HTLC, which a settled hop never does.
+  HTLC, which a settled hop never does;
+- `upfront_hold_fee`: charged like the ones above for the time the
+  router's funds are locked, in parts per million of the amount the hop
+  forwards per hour, from PREPARE to the outgoing expiry. Once the hop
+  settles, the part for the time left is given back:
+
+```
+hold fee  = floor(ppm * amount msat * window secs / 3600 / 1000000)
+kept      = ceil(hold fee * held secs / window secs), at most the hold fee
+```
+
+  `held secs` runs from the funding of the outgoing HTLC until the
+  router learns the preimage.
 
 The payer works out what it pays when: the upfront fees are the sum of
-the last two, of which only the first is lost when the payment
-succeeds; the conditional fees are taken in the HTLC amounts, the
-relative one on the amount the hop forwards. The upfront fees are not
-part of the HTLC amounts.
+the last three, of which the first and the part of the third for the time
+held are lost when the payment succeeds; the conditional fees are taken
+in the HTLC amounts, the relative one on the amount the hop forwards. The
+upfront fees are not part of the HTLC amounts.
 
 | Network kind                      | Funding  | Refund   | Claim    |
 |-----------------------------------|----------|----------|----------|
@@ -94,8 +106,10 @@ part of the HTLC amounts.
 | Fedimint, Arkade                  | 0        | 0        | 0        |
 
 The defaults are the claim cost of `from` for `conditional_incoming_fee`,
-and the funding and refund costs of `to` for `upfront_always_outgoing_fee`
-and `upfront_failure_fee`.
+the funding and refund costs of `to` for `upfront_always_outgoing_fee`
+and `upfront_failure_fee`, and 10 ppm per hour for `upfront_hold_fee`. A
+hop from or to Lightning charges nothing upfront by default: its
+`conditional_incoming_fee` covers the funding cost too.
 
 The announcement's `iroh` tag names the endpoint the router answers at,
 and its `iroh_proof` tag holds that endpoint's signature (3.2) over the
@@ -121,12 +135,14 @@ A PREPARE the router accepts answers with:
     of the hop, at most the announced;
   - `failure_fee_msat`: what it charges on top, given back once the
     router learns the preimage, at most the announced;
+  - `hold_fee_msat`: what it charges on top for the time held, at most
+    the announced;
   - `credits_msat`: the payer's credits, bought less charged;
   - when the credits, less the fees the payer's other pending PREPAREs
     hold, do not cover the fees: `payment_hash` and `payment_metadata`.
     Otherwise the PREPARE holds the fees.
 
-EXECUTE charges both fees as it journals the hop, and fails without
+EXECUTE charges the three fees as it journals the hop, and fails without
 forwarding when the credits do not cover them. A hop that fails before
 it funds the outgoing HTLC gives them back: it was not forwarded
 (`NetworkUnavailable`), its incoming HTLC did not verify in time
@@ -135,7 +151,8 @@ one did not start or was refused (`InvalidOutgoingTarget`,
 `JournalingFailed`, `OutgoingFundingRefused`). It keeps them once
 it may have funded one (`InterruptedWhileFunding`,
 `PreimageNotReceived`, `ClaimFailed`, or `Executed`), less
-the failure fee, and plus the refueling, once it learns the preimage.
+the failure fee and the hold fee of the time left, and plus the
+refueling, once it learns the preimage.
 
 The payer expects the credits to show the failure fees and refuelings
 of the hops that settled within an hour of the payment succeeding.

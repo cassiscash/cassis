@@ -51,6 +51,10 @@ pub const WAIT_PENALTY_MSAT_PER_SEC: u64 = 300;
 /// ahead, from credits bought for it, and also for attempts that fail.
 pub const UPFRONT_FEE_WEIGHT: (u64, u64) = (6, 5);
 
+/// Default hold fee, in ppm of the amount forwarded per hour locked:
+/// about 9% a year.
+pub const DEFAULT_UPFRONT_HOLD_FEE_PPM_PER_HOUR: u64 = 10;
+
 /// Relays route announcements are published to and fetched from.
 pub const DEFAULT_NOSTR_RELAYS: &[&str] = &["wss://nostr.wine"];
 
@@ -100,6 +104,13 @@ pub struct RouteAnnouncement {
     /// `upfront_failure_fee`.
     #[serde(default)]
     pub upfront_failure_fee_msat: u64,
+    /// Charged from the payer's credits along with
+    /// [`RouteAnnouncement::upfront_always_outgoing_fee_msat`], in ppm of
+    /// the amount forwarded per hour until the outgoing expiry; the part
+    /// for the time left is given back once the hop settles. Tag
+    /// `upfront_hold_fee`.
+    #[serde(default)]
+    pub upfront_hold_fee_ppm_per_hour: u64,
     /// Taken in the incoming HTLC like
     /// [`RouteAnnouncement::conditional_incoming_fee_msat`], in parts per
     /// million of the amount forwarded. Tag `conditional_relative_fee`.
@@ -132,12 +143,17 @@ impl RouteAnnouncement {
         )
     }
 
-    /// What this hop charges upfront from the payer's credits for every
-    /// HTLC it funds: the part kept whatever comes of it plus the part
-    /// given back once it settles.
+    /// The fixed fees this hop charges upfront from the payer's credits
+    /// for every HTLC it funds: the part kept whatever comes of it plus
+    /// the part given back once it settles.
     pub fn upfront_fee_msat(&self) -> u64 {
         self.upfront_always_outgoing_fee_msat
             .saturating_add(self.upfront_failure_fee_msat)
+    }
+
+    /// The most this hop charges for locking `amount_msat` for `secs`.
+    pub fn hold_fee_msat(&self, amount_msat: u64, secs: u64) -> u64 {
+        hold_fee_msat(self.upfront_hold_fee_ppm_per_hour, amount_msat, secs)
     }
 
     /// The upfront fee as the route search weighs it: see
@@ -219,6 +235,12 @@ impl RouteAnnouncement {
                 self.upfront_failure_fee_msat.to_string(),
             ]);
         }
+        if self.upfront_hold_fee_ppm_per_hour > 0 {
+            tags.push(vec![
+                "upfront_hold_fee".to_string(),
+                self.upfront_hold_fee_ppm_per_hour.to_string(),
+            ]);
+        }
         if self.min_htlc_msat > 0 {
             tags.push(vec![
                 "min_htlc_msat".to_string(),
@@ -264,6 +286,7 @@ impl RouteAnnouncement {
             conditional_relative_fee_ppm: number("conditional_relative_fee").unwrap_or(0),
             upfront_always_outgoing_fee_msat: number("upfront_always_outgoing_fee").unwrap_or(0),
             upfront_failure_fee_msat: number("upfront_failure_fee").unwrap_or(0),
+            upfront_hold_fee_ppm_per_hour: number("upfront_hold_fee").unwrap_or(0),
             incoming_delta_secs: number("incoming_delta_secs")
                 .filter(|delta| *delta > 0)
                 .unwrap_or_else(|| from.default_incoming_delta()),
@@ -310,6 +333,21 @@ pub fn fee_msat(base_msat: u64, ppm: u64, amount_msat: u64) -> u64 {
     (base_msat as u128)
         .saturating_add(proportional)
         .min(u64::MAX as u128) as u64
+}
+
+/// `ppm_per_hour` of `amount_msat` for `secs`.
+pub fn hold_fee_msat(ppm_per_hour: u64, amount_msat: u64, secs: u64) -> u64 {
+    let ppm_msat = (ppm_per_hour as u128).saturating_mul(amount_msat as u128);
+    (ppm_msat.saturating_mul(secs as u128) / (3600 * 1_000_000)).min(u64::MAX as u128) as u64
+}
+
+/// The part of a hold fee of `max_msat` for `window_secs` that `held_secs`
+/// cost, rounded up.
+pub fn held_fee_msat(max_msat: u64, window_secs: u64, held_secs: u64) -> u64 {
+    if held_secs >= window_secs {
+        return max_msat;
+    }
+    (max_msat as u128 * held_secs as u128).div_ceil(window_secs as u128) as u64
 }
 
 /// What an iroh endpoint signs to let the router `node` announce it.
@@ -530,32 +568,56 @@ pub async fn delete_announcements(
     accepted
 }
 
-/// The default conditional incoming fee of a hop receiving on `from`:
-/// claiming its incoming HTLC, paid only when the payment succeeds.
-pub fn default_conditional_incoming_fee_msat(from: &NetworkId) -> u64 {
-    from.default_claim_cost_msat()
+/// Whether a hop charges upfront fees by default: not if it touches
+/// Lightning, where credits cannot be bought.
+fn charges_upfront(from: &NetworkId, to: &NetworkId) -> bool {
+    from.kind() != "lightning" && to.kind() != "lightning"
 }
 
-/// The default upfront always outgoing fee of a hop sending on `to`:
-/// funding its outgoing HTLC, which it does whatever comes of the
-/// payment.
-pub fn default_upfront_always_outgoing_fee_msat(to: &NetworkId) -> u64 {
-    to.default_funding_cost_msat()
+/// The default conditional incoming fee of a hop: claiming its incoming
+/// HTLC, paid only when the payment succeeds, and funding the outgoing
+/// one if the hop charges nothing upfront.
+pub fn default_conditional_incoming_fee_msat(from: &NetworkId, to: &NetworkId) -> u64 {
+    let funding = match charges_upfront(from, to) {
+        true => 0,
+        false => to.default_funding_cost_msat(),
+    };
+    from.default_claim_cost_msat().saturating_add(funding)
 }
 
-/// The default upfront failure fee of a hop sending on `to`: refunding
-/// its outgoing HTLC, which a settled hop never does, so it is given
-/// back once the hop settles.
-pub fn default_upfront_failure_fee_msat(to: &NetworkId) -> u64 {
-    to.default_refund_cost_msat()
+/// The default upfront always outgoing fee of a hop: funding its
+/// outgoing HTLC, which it does whatever comes of the payment.
+pub fn default_upfront_always_outgoing_fee_msat(from: &NetworkId, to: &NetworkId) -> u64 {
+    match charges_upfront(from, to) {
+        true => to.default_funding_cost_msat(),
+        false => 0,
+    }
+}
+
+/// The default upfront failure fee of a hop: refunding its outgoing
+/// HTLC, which a settled hop never does, so it is given back once the
+/// hop settles.
+pub fn default_upfront_failure_fee_msat(from: &NetworkId, to: &NetworkId) -> u64 {
+    match charges_upfront(from, to) {
+        true => to.default_refund_cost_msat(),
+        false => 0,
+    }
+}
+
+/// The default upfront hold fee of a hop, in ppm per hour.
+pub fn default_upfront_hold_fee_ppm_per_hour(from: &NetworkId, to: &NetworkId) -> u64 {
+    match charges_upfront(from, to) {
+        true => DEFAULT_UPFRONT_HOLD_FEE_PPM_PER_HOUR,
+        false => 0,
+    }
 }
 
 /// The fixed fees of a hop from `from` to `to` by default, conditional
 /// and upfront.
 pub fn default_fixed_fee_msat(from: &NetworkId, to: &NetworkId) -> u64 {
-    default_conditional_incoming_fee_msat(from)
-        .saturating_add(default_upfront_always_outgoing_fee_msat(to))
-        .saturating_add(default_upfront_failure_fee_msat(to))
+    default_conditional_incoming_fee_msat(from, to)
+        .saturating_add(default_upfront_always_outgoing_fee_msat(from, to))
+        .saturating_add(default_upfront_failure_fee_msat(from, to))
 }
 
 /// Hops a payer leaves out of its routes for charging too much.
@@ -567,6 +629,9 @@ pub struct HopLimits {
     /// [`UPFRONT_FEE_WEIGHT`], as a multiple of the hop's default fixed
     /// fee ([`default_fixed_fee_msat`], at least 1 sat): 3 by default.
     pub max_fixed_fee_multiple: u64,
+    /// Highest upfront hold fee, in ppm per hour: 5 times
+    /// [`DEFAULT_UPFRONT_HOLD_FEE_PPM_PER_HOUR`] by default.
+    pub max_hold_fee_ppm_per_hour: u64,
 }
 
 impl HopLimits {
@@ -574,6 +639,7 @@ impl HopLimits {
     pub const NONE: Self = Self {
         max_fee_ppm: u64::MAX,
         max_fixed_fee_multiple: u64::MAX,
+        max_hold_fee_ppm_per_hour: u64::MAX,
     };
 
     /// The most fixed fee a hop from `from` to `to` may charge.
@@ -589,6 +655,7 @@ impl HopLimits {
             .conditional_incoming_fee_msat
             .saturating_add(hop.weighted_upfront_fee_msat());
         hop.conditional_relative_fee_ppm <= self.max_fee_ppm
+            && hop.upfront_hold_fee_ppm_per_hour <= self.max_hold_fee_ppm_per_hour
             && fixed <= self.max_fixed_fee_msat(&hop.from, &hop.to)
     }
 }
@@ -598,6 +665,7 @@ impl Default for HopLimits {
         Self {
             max_fee_ppm: 20_000,
             max_fixed_fee_multiple: 3,
+            max_hold_fee_ppm_per_hour: 5 * DEFAULT_UPFRONT_HOLD_FEE_PPM_PER_HOUR,
         }
     }
 }
@@ -1067,6 +1135,7 @@ mod tests {
             conditional_relative_fee_ppm,
             upfront_always_outgoing_fee_msat: 0,
             upfront_failure_fee_msat: 0,
+            upfront_hold_fee_ppm_per_hour: 0,
             incoming_delta_secs: 90,
             min_htlc_msat: 0,
             test_money: false,
@@ -1130,6 +1199,7 @@ mod tests {
                 node_pubkey: key.pubkey(),
                 iroh_peer_id: endpoint_public_key(&iroh).to_string(),
                 iroh_relay: Some("https://relay.example".into()),
+                upfront_hold_fee_ppm_per_hour: 10,
                 test_money,
                 min_htlc_msat,
                 upfront_always_outgoing_fee_msat,
@@ -1146,6 +1216,16 @@ mod tests {
             let copied = announcement.to_event_template(&iroh).finalize(&other);
             assert_eq!(RouteAnnouncement::from_event(&copied), None);
         }
+    }
+
+    #[test]
+    fn hold_fees_follow_the_time_held() {
+        assert_eq!(hold_fee_msat(10, 100_000_000, 7200), 2_000);
+        assert_eq!(held_fee_msat(2_000, 7200, 0), 0);
+        assert_eq!(held_fee_msat(2_000, 7200, 1), 1);
+        assert_eq!(held_fee_msat(2_000, 7200, 3600), 1_000);
+        assert_eq!(held_fee_msat(2_000, 7200, 9000), 2_000);
+        assert_eq!(held_fee_msat(2_000, 0, 0), 2_000);
     }
 
     #[test]

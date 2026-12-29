@@ -29,6 +29,7 @@
 //! conditional_relative_fee_ppm = 500  # in the HTLC, of what the hop forwards
 //! # upfront_always_outgoing_fee_msat = 2000  # from payers' upfront credits; else funding on `to`
 //! # upfront_failure_fee_msat = 0     # likewise, given back once the hop settles; else refunding on `to`
+//! # upfront_hold_fee_ppm_per_hour = 10  # likewise, for the time the hop is held
 //! # incoming_delta_secs = 3600     # else what the two networks need
 //! # test_money = true
 //!
@@ -107,36 +108,44 @@ pub struct RouteConfig {
     /// [`routing::default_upfront_failure_fee_msat`]).
     #[serde(default)]
     pub upfront_failure_fee_msat: Option<u64>,
+    /// Charged likewise for the time the hop is held, in ppm of the
+    /// amount forwarded per hour; else the default (see
+    /// [`routing::default_upfront_hold_fee_ppm_per_hour`]).
+    #[serde(default)]
+    pub upfront_hold_fee_ppm_per_hour: Option<u64>,
 }
 
 impl RouteConfig {
-    /// The configured conditional incoming fee, else the default for the
-    /// route's `from` network.
+    /// What `default` says for the route's two networks.
+    fn default_fee(&self, default: fn(&NetworkId, &NetworkId) -> u64) -> u64 {
+        match (NetworkId::parse(&self.from), NetworkId::parse(&self.to)) {
+            (Ok(from), Ok(to)) => default(&from, &to),
+            _ => 0,
+        }
+    }
+
+    /// The configured conditional incoming fee, else the route's default.
     pub fn conditional_incoming_fee_msat(&self) -> u64 {
-        self.conditional_incoming_fee_msat.unwrap_or_else(|| {
-            NetworkId::parse(&self.from).map_or(0, |from| {
-                routing::default_conditional_incoming_fee_msat(&from)
-            })
-        })
+        self.conditional_incoming_fee_msat
+            .unwrap_or_else(|| self.default_fee(routing::default_conditional_incoming_fee_msat))
     }
 
-    /// The configured upfront always outgoing fee, else the default for
-    /// the route's `to` network.
+    /// The configured upfront always outgoing fee, else the route's default.
     pub fn upfront_always_outgoing_fee_msat(&self) -> u64 {
-        self.upfront_always_outgoing_fee_msat.unwrap_or_else(|| {
-            NetworkId::parse(&self.to).map_or(0, |to| {
-                routing::default_upfront_always_outgoing_fee_msat(&to)
-            })
-        })
+        self.upfront_always_outgoing_fee_msat
+            .unwrap_or_else(|| self.default_fee(routing::default_upfront_always_outgoing_fee_msat))
     }
 
-    /// The configured upfront failure fee, else the default for the
-    /// route's `to` network.
+    /// The configured upfront failure fee, else the route's default.
     pub fn upfront_failure_fee_msat(&self) -> u64 {
-        self.upfront_failure_fee_msat.unwrap_or_else(|| {
-            NetworkId::parse(&self.to)
-                .map_or(0, |to| routing::default_upfront_failure_fee_msat(&to))
-        })
+        self.upfront_failure_fee_msat
+            .unwrap_or_else(|| self.default_fee(routing::default_upfront_failure_fee_msat))
+    }
+
+    /// The configured upfront hold fee, else the route's default.
+    pub fn upfront_hold_fee_ppm_per_hour(&self) -> u64 {
+        self.upfront_hold_fee_ppm_per_hour
+            .unwrap_or_else(|| self.default_fee(routing::default_upfront_hold_fee_ppm_per_hour))
     }
 }
 
@@ -258,6 +267,7 @@ impl Config {
                     test_money: route.test_money,
                     upfront_always_outgoing_fee_msat: route.upfront_always_outgoing_fee_msat(),
                     upfront_failure_fee_msat: route.upfront_failure_fee_msat(),
+                    upfront_hold_fee_ppm_per_hour: route.upfront_hold_fee_ppm_per_hour(),
                 })
             })
             .collect::<Result<_, String>>()?;
@@ -333,6 +343,7 @@ fn write_new(path: &Path) -> Result<(), String> {
 # conditional_relative_fee_ppm = 500  # in the HTLC, of what the hop forwards
 # upfront_always_outgoing_fee_msat = 2000  # from payers' upfront credits; else funding on `to`
 # upfront_failure_fee_msat = 0     # likewise, given back once the hop settles; else refunding on `to`
+# upfront_hold_fee_ppm_per_hour = 10  # likewise, for the time the hop is held
 # test_money = true
 #
 # The admin interface: open over HTTP on loopback, and over iroh to the

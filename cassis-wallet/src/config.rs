@@ -9,6 +9,7 @@
 //! max_fee_ppm = 20000              # proportional fee above 2%
 //! max_fixed_fee_multiple = 3       # base fee + 1.2 * upfront fee above 3 times
 //!                                  # the hop's default fixed fees
+//! max_hold_fee_ppm_per_hour = 50   # fee for the time funds are locked
 //!
 //! [networks."cashu::mint.example"]
 //! mnemonic = "twelve words ..."    # wallet on this network, 12 or 24 words
@@ -71,6 +72,8 @@ pub struct PayerConfig {
     /// of the hop's default fixed fees
     /// ([`cassis_core::routing::default_fixed_fee_msat`]).
     pub max_fixed_fee_multiple: Option<u64>,
+    /// Highest upfront hold fee, in ppm of the amount per hour.
+    pub max_hold_fee_ppm_per_hour: Option<u64>,
 }
 
 impl PayerConfig {
@@ -81,6 +84,9 @@ impl PayerConfig {
             max_fixed_fee_multiple: self
                 .max_fixed_fee_multiple
                 .unwrap_or(defaults.max_fixed_fee_multiple),
+            max_hold_fee_ppm_per_hour: self
+                .max_hold_fee_ppm_per_hour
+                .unwrap_or(defaults.max_hold_fee_ppm_per_hour),
         }
     }
 }
@@ -362,6 +368,7 @@ mnemonic = "{mnemonic}"
 # max_fee_ppm = 20000              # 2%
 # max_fixed_fee_multiple = 3       # base fee + 1.2 * upfront fee, against the
 #                                  # default base fee of the hop's outgoing network
+# max_hold_fee_ppm_per_hour = 50   # fee for the time funds are locked
 
 # One table per network, with the 12 or 24 words its wallet is restored
 # from, e.g.:

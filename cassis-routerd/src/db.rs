@@ -8,7 +8,8 @@
 //! charged from, with the payer's last upfront payments and attempts.
 //! Every [`UpfrontPayment`] credited is kept for good, so none is
 //! credited twice, and an [`UpfrontClaim`] from before its HTLC is claimed
-//! until it is credited, so none is lost.
+//! until it is credited, so none is lost. A [`Charge`] per hop, kept for
+//! good, tells its payer what it did to the credits.
 
 pub use db_schema::*;
 
@@ -113,8 +114,8 @@ pub mod db_schema {
         pub amount_msat: u64,
         /// The upfront fee charged for it.
         pub upfront_fee_msat: u64,
-        /// The part of the fee to give back once it settles, until it
-        /// is.
+        /// The part of the fee to give back once it settles, less what
+        /// holding it cost, until it is.
         pub upfront_refund_msat: u64,
         /// What the payer had PREPARE set aside for its credits, to add
         /// once it settles, until it does.
@@ -167,6 +168,26 @@ pub mod db_schema {
         pub preimage: [u8; 32],
     }
 
+    /// What a hop did to its payer's credits.
+    #[entity]
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct Charge {
+        #[id([u8; 16])]
+        pub operation_id: ChargeId,
+        /// Iroh key.
+        pub payer: [u8; 32],
+        pub charged_msat: u64,
+        /// Fees given back, and the refueling once credited.
+        pub given_back_msat: u64,
+        /// The part of `charged_msat` for holding the hop `hold_secs`.
+        pub hold_fee_msat: u64,
+        pub hold_secs: u64,
+        /// When the outgoing HTLC was funded.
+        pub funded_at: Option<u64>,
+        /// Neither amount changes anymore.
+        pub closed: bool,
+    }
+
     impl Account {
         /// Events kept per list.
         pub const HISTORY: usize = 20;
@@ -217,7 +238,9 @@ pub mod db_schema {
 
         /// Give the attempt of `operation_id` its upfront fee back: it
         /// failed before funding an outgoing HTLC. Its fee is then 0.
-        pub fn refund(&mut self, operation_id: [u8; 16]) {
+        /// How much that was.
+        pub fn refund(&mut self, operation_id: [u8; 16]) -> u64 {
+            let before = self.balance_msat;
             if let Some(attempt) = self
                 .attempts
                 .iter_mut()
@@ -228,25 +251,30 @@ pub mod db_schema {
                 attempt.upfront_refund_msat = 0;
                 attempt.upfront_refueling_msat = 0;
             }
+            self.balance_msat - before
         }
 
         /// Give the attempt of `operation_id` the refund part of its
-        /// upfront fee back, and add its refueling: it learned the
-        /// preimage, so it settles.
-        pub fn settling(&mut self, operation_id: [u8; 16]) {
+        /// upfront fee back, less the `held_msat` holding it cost, and add
+        /// its refueling: it learned the preimage, so it settles. How much
+        /// that was.
+        pub fn settling(&mut self, operation_id: [u8; 16], held_msat: u64) -> u64 {
+            let before = self.balance_msat;
             if let Some(attempt) = self
                 .attempts
                 .iter_mut()
                 .find(|attempt| attempt.operation_id == operation_id)
             {
+                let refund = attempt.upfront_refund_msat.saturating_sub(held_msat);
                 self.balance_msat = self
                     .balance_msat
-                    .saturating_add(attempt.upfront_refund_msat)
+                    .saturating_add(refund)
                     .saturating_add(attempt.upfront_refueling_msat);
-                attempt.upfront_fee_msat -= attempt.upfront_refund_msat;
+                attempt.upfront_fee_msat -= refund;
                 attempt.upfront_refund_msat = 0;
                 attempt.upfront_refueling_msat = 0;
             }
+            self.balance_msat - before
         }
 
         /// Drop the oldest ended attempts past [`Account::HISTORY`].

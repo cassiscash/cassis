@@ -23,7 +23,8 @@ pub fn settings(doc: &mut DocumentMut, args: &Args) -> Result<(), String> {
 
 /// Adds `from -> to` if missing, at the default fees unless given.
 /// Fields: `conditional_incoming_fee_msat`, `conditional_relative_fee_ppm`,
-/// `upfront_always_outgoing_fee_msat`, `upfront_failure_fee_msat`, `incoming_delta_secs`, `test_money`.
+/// `upfront_always_outgoing_fee_msat`, `upfront_failure_fee_msat`,
+/// `upfront_hold_fee_ppm_per_hour`, `incoming_delta_secs`, `test_money`.
 pub fn route(
     doc: &mut DocumentMut,
     from: &NetworkId,
@@ -54,6 +55,10 @@ pub fn route(
                 "upfront_failure_fee_msat",
                 toml_edit::value(toml_int(defaults.upfront_failure_fee_msat)?),
             );
+            route.insert(
+                "upfront_hold_fee_ppm_per_hour",
+                toml_edit::value(toml_int(defaults.upfront_hold_fee_ppm_per_hour)?),
+            );
             routes.push(route);
             routes.len() - 1
         }
@@ -64,6 +69,7 @@ pub fn route(
         "conditional_relative_fee_ppm",
         "upfront_always_outgoing_fee_msat",
         "upfront_failure_fee_msat",
+        "upfront_hold_fee_ppm_per_hour",
     ] {
         match args.number(key)? {
             Some(None) => return Err(format!("{key} is required")),

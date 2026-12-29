@@ -27,6 +27,9 @@ const POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Routes [`Node::pay_retrying`] tries by default.
 pub const DEFAULT_MAX_ROUTES: usize = 3;
+/// How far apart the clocks of a payer and a router may be when working
+/// out how long a hop is held.
+const CLOCK_SKEW_SECS: u64 = 10 * 60;
 /// How long the invoice a payer builds to buy upfront credits lasts.
 const UPFRONT_INVOICE_SECS: u64 = 60 * 60;
 
@@ -824,14 +827,17 @@ impl Node {
                 Ok(Response::Prepared(Ok(reply)))
                     if reply.upfront.always_outgoing_fee_msat
                         > route[i].upfront_always_outgoing_fee_msat
-                        || reply.upfront.failure_fee_msat > route[i].upfront_failure_fee_msat =>
+                        || reply.upfront.failure_fee_msat > route[i].upfront_failure_fee_msat
+                        || reply.upfront.hold_fee_msat > hops[i].max_hold_fee_msat(&route[i]) =>
                 {
                     HopError::PrepareRefused(format!(
-                        "charges upfront fees of {} + {} msat, {} + {} msat announced",
+                        "charges upfront fees of {} + {} + {} msat, {} + {} + {} msat announced",
                         reply.upfront.always_outgoing_fee_msat,
                         reply.upfront.failure_fee_msat,
+                        reply.upfront.hold_fee_msat,
                         route[i].upfront_always_outgoing_fee_msat,
-                        route[i].upfront_failure_fee_msat
+                        route[i].upfront_failure_fee_msat,
+                        hops[i].max_hold_fee_msat(&route[i])
                     ))
                 }
                 Ok(Response::Prepared(Ok(reply))) => {
@@ -1132,6 +1138,16 @@ struct Hop {
 }
 
 impl Hop {
+    /// The most `announcement` lets its router charge for holding this
+    /// hop, asked about now.
+    fn max_hold_fee_msat(&self, announcement: &RouteAnnouncement) -> u64 {
+        let secs = self.prepare.outgoing_expiry.saturating_sub(unix_now());
+        announcement.hold_fee_msat(
+            self.prepare.outgoing_amount_msat,
+            secs.saturating_add(CLOCK_SKEW_SECS),
+        )
+    }
+
     /// The hop as a router's assessment records it.
     fn routed(&self, error: Option<String>) -> RoutedPayment {
         RoutedPayment {
