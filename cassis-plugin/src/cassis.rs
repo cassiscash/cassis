@@ -503,7 +503,7 @@ impl Cassis {
             .peer_endpoint(&server)
             .await
             .map_err(CassisError::network)?;
-        let view = Arc::new(View::new(listener));
+        let view = Arc::new(View::new(listener, uri.payee()));
         let flow = OrderFlow::open(transport.endpoint(), uri, resume, view.clone())
             .await
             .map_err(CassisError::network)?;

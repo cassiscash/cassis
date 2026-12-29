@@ -2,6 +2,7 @@
 //!
 //! * [`HandledDelegation`]s: the standing authorizations payees gave it,
 //!   under which it issues invoices in their name.
+//! * [`HandledProfile`]s: what its portal shows of payees.
 //! * [`PayeeHtlc`]s: the HTLCs it paid payees on with, each presented to
 //!   the payee's preimage servers, with the payer's HTLC it claims once
 //!   the preimage is released.
@@ -32,6 +33,18 @@ pub mod db_schema {
         /// Where the payee said its preimage servers are.
         pub preimage_server_addrs: Vec<StoredPeerAddr>,
         pub registered_at: u64,
+    }
+
+    /// How a payee asked to be shown.
+    #[entity]
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct HandledProfile {
+        /// The payee's iroh key.
+        #[id([u8; 32])]
+        pub payee: HandledProfileId,
+        pub name: Option<String>,
+        pub image: Option<String>,
+        pub message: Option<String>,
     }
 
     /// What became of the HTLC to the payee.

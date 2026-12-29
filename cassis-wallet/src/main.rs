@@ -28,13 +28,14 @@
 compile_error!("cassis-wallet needs at least one network feature, e.g. `--features cashu`");
 
 mod order_demo;
+mod request;
 mod wallets;
 
 use cassis_core::offline::{
     DEFAULT_MIN_FINAL_TIMEOUT_SECS, PayeeGatewayReceiveAuthorization, PreimageGroup,
     endpoint_public_key,
 };
-use cassis_core::receive::{GatewayInvoiceFor, GatewayRequest, GatewayResponse, GatewayService};
+use cassis_core::receive::PayeeProfile;
 use cassis_core::routing::{self, DEFAULT_NOSTR_RELAYS, TEST_NOSTR_RELAYS};
 use cassis_core::transport::{PeerAddr, Transport};
 use cassis_core::{Bytes32, Invoice, NetworkId, unix_now};
@@ -164,6 +165,16 @@ enum Command {
         /// Where to configure the preimage servers further, likewise.
         #[arg(long, value_name = "URL")]
         preimage_servers_link: Option<String>,
+        /// Name for the gateway to show payers. With none of `--name`,
+        /// `--image` and `--message`, it keeps what it has.
+        #[arg(long)]
+        name: Option<String>,
+        /// Picture for it to show: an https: or data:image/ URL.
+        #[arg(long, value_name = "URL")]
+        image: Option<String>,
+        /// Message for it to show.
+        #[arg(long)]
+        message: Option<String>,
         /// Networks the gateway pays this node on; all of the node's by
         /// default.
         #[arg(long = "network")]
@@ -183,24 +194,15 @@ enum Command {
         #[arg(long, value_name = "SECS", default_value_t = DEFAULT_MIN_FINAL_TIMEOUT_SECS)]
         min_final_timeout: u64,
     },
-    /// Ask a gateway for an invoice paying an offline payee that
-    /// authorized it (see `authorize`).
+    /// Ask an offline payee's portal at its gateway for an invoice (see
+    /// `authorize`, which prints the portal).
     RequestInvoice {
-        /// Iroh id of the gateway.
-        #[arg(long, value_name = "ID")]
-        gateway: PublicKey,
-        #[arg(long, value_name = "URL")]
-        gateway_relay: Option<String>,
-        /// The payee's key, its iroh id (see `info`).
-        #[arg(long, value_name = "KEY")]
-        payee: PublicKey,
+        /// The portal: `cop://<gateway>#payee=<key>`.
+        portal: String,
         #[arg(long)]
         amount_msat: u64,
         #[arg(long)]
         description: Option<String>,
-        /// The gateway's default when absent.
-        #[arg(long)]
-        expires_in: Option<u64>,
     },
     /// Fetch the HTLCs gateways funded to this node from the preimage
     /// server groups that logged them, and claim them before they
@@ -484,6 +486,9 @@ async fn run(cli: Cli) -> Result<(), String> {
             offline,
             gateway_link,
             preimage_servers_link,
+            name,
+            image,
+            message,
             networks,
             valid_for,
             min_amount_msat,
@@ -506,6 +511,11 @@ async fn run(cli: Cli) -> Result<(), String> {
             let opened = home.open_networks(&networks, &span).await?;
             let now = unix_now();
             let transport = Transport::bind_client(home.keys.iroh).await?;
+            let profile = PayeeProfile {
+                name,
+                image,
+                message,
+            };
             let authorized = authorize_gateway(
                 &home.db,
                 &home.keys,
@@ -518,6 +528,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                 max_amount_msat,
                 min_final_timeout,
                 description,
+                (profile != PayeeProfile::default()).then_some(profile),
             )
             .await;
             transport.close().await;
@@ -529,42 +540,16 @@ async fn run(cli: Cli) -> Result<(), String> {
             for (kind, link) in &authorized.links {
                 eprintln!("configure {kind:?}: {link}");
             }
+            if let Some(portal) = &authorized.portal {
+                eprintln!("payers pay at: {portal}");
+            }
         }
         Command::RequestInvoice {
-            gateway,
-            gateway_relay,
-            payee,
+            portal,
             amount_msat,
             description,
-            expires_in,
         } => {
-            let transport =
-                Transport::bind_client(home.keys.peer_endpoint_secret(&gateway)).await?;
-            let request = GatewayRequest::GatewayInvoiceFor(GatewayInvoiceFor {
-                payee,
-                amount_msat,
-                expires_at: expires_in.map(|secs| unix_now() + secs),
-                description,
-                metadata: None,
-            });
-            let answer = transport
-                .call::<GatewayService>(
-                    &PeerAddr {
-                        id: gateway,
-                        relay: gateway_relay,
-                    },
-                    &request,
-                )
-                .await;
-            transport.close().await;
-            let invoice = match answer? {
-                GatewayResponse::GatewayInvoice(Ok(invoice)) => invoice,
-                GatewayResponse::GatewayInvoice(Err(reason)) | GatewayResponse::Error(reason) => {
-                    return Err(format!("gateway refused: {reason}"));
-                }
-                other => return Err(format!("unexpected answer from gateway: {other:?}")),
-            };
-            invoice.verify()?;
+            let invoice = request::invoice(&home.keys, &portal, amount_msat, description).await?;
             print_invoice(&invoice)?;
         }
         Command::Redeem {

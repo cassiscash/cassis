@@ -33,7 +33,8 @@ use cassis_core::offline::{
 use cassis_core::protocol::{Invoice, InvoiceReceiver, Metadata};
 use cassis_core::receive::{
     GatewayInvoiceRequest, GatewayRequest, GatewayResponse, GatewayService, IssuedHash,
-    PreimageRequest, PreimageResponse, PreimageServerInfo, PreimageService, ReceivedPayment,
+    PayeeProfile, PreimageRequest, PreimageResponse, PreimageServerInfo, PreimageService,
+    ReceivedPayment,
 };
 use cassis_core::transport::{PeerAddr, Transport};
 use cassis_core::{Bytes32, unix_now};
@@ -501,6 +502,8 @@ pub struct AuthorizedGateway {
     /// Where to configure the gateway and the preimage servers further:
     /// the providers' links, and the gateway's management link.
     pub links: Vec<(DelegationLinkKind, ConfigLink)>,
+    /// The `cop:` link to give payers, if the gateway serves one.
+    pub portal: Option<ConfigLink>,
 }
 
 /// Let a gateway issue invoices in this node's name while it is
@@ -508,6 +511,7 @@ pub struct AuthorizedGateway {
 /// `min_amount_msat` and `max_amount_msat`, paid on to this node on one
 /// of `networks` as for [`create_gateway_invoice`]. With a
 /// `description`, every invoice it issues must say exactly that.
+/// `profile` is what its portal shows of this node.
 ///
 /// `providers` pick the preimage server group, which is asked to
 /// confirm it is one, then the gateway, which may refuse the terms.
@@ -526,6 +530,7 @@ pub async fn authorize_gateway(
     max_amount_msat: u64,
     min_final_timeout_secs: u64,
     description: Option<String>,
+    profile: Option<PayeeProfile>,
 ) -> Result<AuthorizedGateway, String> {
     if valid_until <= unix_now() {
         return Err("the authorization must end in the future".into());
@@ -569,6 +574,7 @@ pub async fn authorize_gateway(
             &GatewayRequest::GatewayAuthorize {
                 authorization: authorization.clone(),
                 preimage_server_addrs: preimage.group.servers.clone(),
+                profile,
             },
         )
         .await?;
@@ -596,6 +602,11 @@ pub async fn authorize_gateway(
             Err(error) => warn!("the gateway's management link is unusable: {error}"),
         }
     }
+    let portal = registration.portal.and_then(|url| {
+        portal_link(&url, &gateway.gateway.id, &request.payee)
+            .inspect_err(|error| warn!("the gateway's portal is unusable: {error}"))
+            .ok()
+    });
     db.full_delegations()
         .upsert(&FullDelegation {
             authorization_id: FullDelegationId(id.0),
@@ -605,8 +616,10 @@ pub async fn authorize_gateway(
             authorization: (&authorization).into(),
             links: links
                 .iter()
+                .map(|(kind, link)| (*kind, link))
+                .chain(portal.iter().map(|link| (DelegationLinkKind::Portal, link)))
                 .map(|(kind, link)| DelegationLink {
-                    kind: *kind,
+                    kind,
                     url: link.as_str().to_string(),
                 })
                 .collect(),
@@ -624,7 +637,24 @@ pub async fn authorize_gateway(
             preimage_servers: preimage.group,
         },
         links,
+        portal,
     })
+}
+
+/// `url`, if it is the portal of `payee` at `gateway`.
+fn portal_link(url: &str, gateway: &PublicKey, payee: &PublicKey) -> Result<ConfigLink, String> {
+    let link = ConfigLink::parse(url)?;
+    let (address, fragment) = link.as_str().split_once('#').ok_or("it names no payee")?;
+    let (scheme, address) = address.split_once("://").ok_or("not a cop: link")?;
+    let endpoint = address.split('?').next().unwrap_or_default();
+    if !scheme.eq_ignore_ascii_case("cop") || endpoint != gateway.to_string() {
+        return Err("it is not at the gateway".into());
+    }
+    let named = format!("payee={payee}");
+    if !fragment.split('&').any(|param| param == named) {
+        return Err("it is not for this payee".into());
+    }
+    Ok(link)
 }
 
 /// Stop `delegation`'s gateway from issuing invoices under it: revoked
@@ -843,5 +873,17 @@ mod tests {
         let json = serde_json::to_string(&web).unwrap();
         assert_eq!(serde_json::from_str::<ConfigLink>(&json).unwrap(), web);
         assert!(serde_json::from_str::<ConfigLink>(r#""ftp://x""#).is_err());
+    }
+
+    #[test]
+    fn portals_are_the_gateways_and_for_the_payee() {
+        let key = |byte: u8| endpoint_public_key(&[byte; 32]);
+        let (gateway, payee) = (key(1), key(2));
+        let check = |url: String| portal_link(&url, &gateway, &payee);
+        assert!(check(format!("cop://{gateway}?_relay=r#payee={payee}")).is_ok());
+        assert!(check(format!("cop://{gateway}#payee={gateway}")).is_err());
+        assert!(check(format!("cop://{payee}#payee={payee}")).is_err());
+        assert!(check(format!("https://{gateway}#payee={payee}")).is_err());
+        assert!(check(format!("cop://{gateway}")).is_err());
     }
 }

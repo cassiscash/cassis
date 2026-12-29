@@ -3048,6 +3048,7 @@ version = "0.0.0"
 dependencies = [
  "async-trait",
  "cassis-admin",
+ "cassis-cop",
  "cassis-core",
  "cassis-networks",
  "cassis-node",
@@ -3061,6 +3062,7 @@ dependencies = [
  "ritualistic",
  "rustls",
  "serde",
+ "serde_json",
  "tokio",
  "toml_edit 0.22.27",
  "tracing",
@@ -3305,6 +3307,7 @@ name = "cassis-wallet"
 version = "0.0.0"
 dependencies = [
  "async-trait",
+ "cassis-cop",
  "cassis-core",
  "cassis-networks",
  "cassis-node",

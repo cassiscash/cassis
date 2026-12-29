@@ -186,6 +186,10 @@ pub mod db_schema {
         /// The gateway's own management link for this wallet, from its
         /// answer to the authorization.
         Management,
+        /// Where payers pay this wallet through the gateway, from the
+        /// same answer. To hand out, unlike the others.
+        #[appended]
+        Portal,
     }
 
     /// A link to configure a party of a delegation further: an `http:`

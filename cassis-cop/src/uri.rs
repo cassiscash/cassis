@@ -2,6 +2,7 @@
 //! alone or carried in a `bitcoin:` URI's `cassis` parameter.
 
 use base64::Engine;
+use iroh::PublicKey;
 use rand::RngCore;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -92,6 +93,12 @@ impl CopUri {
     /// A `cop://` URI as is, or the one a `bitcoin:` URI carries.
     pub fn parse_any(input: &str) -> Result<Self, String> {
         Self::parse(input).or_else(|error| Self::from_bitcoin(input).ok_or(error))
+    }
+
+    /// The payee a gateway's portal is for: the one its invoices must
+    /// pay (see `SPEC.md`, 5.5.4).
+    pub fn payee(&self) -> Option<PublicKey> {
+        self.params.get("payee")?.parse().ok()
     }
 
     /// Whether the relay is a Tor onion service, which a client must

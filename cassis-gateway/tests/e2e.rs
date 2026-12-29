@@ -11,6 +11,7 @@
 use async_trait::async_trait;
 use cassis_admin::networks::{Daemon, NetworkConfig, Networks, Opened, Opener, Status};
 use cassis_admin::{App, Args, ConfigFile, Refresh};
+use cassis_cop::{CopUri, OrderFlow, OrderView, Page, PaymentOffer, Value};
 use cassis_core::keys::{NodeKeys, generate_mnemonic};
 use cassis_core::offline::{
     DEFAULT_MIN_FINAL_TIMEOUT_SECS, GatewayMetadata, GatewayTerms,
@@ -18,7 +19,7 @@ use cassis_core::offline::{
 };
 use cassis_core::protocol::{Invoice, InvoiceReceiver, Metadata};
 use cassis_core::receive::{
-    GatewayInvoiceFor, GatewayRequest, GatewayResponse, GatewayService, PreimageRelease,
+    GatewayRequest, GatewayResponse, GatewayService, PayeeProfile, PreimageRelease,
     PreimageRequest, PreimageResponse, PreimageService, ReceivedPayment,
 };
 use cassis_core::transport::{PeerAddr, Transport};
@@ -639,6 +640,30 @@ async fn payee_offline_behind_a_gateway() {
     setup.shutdown().await;
 }
 
+struct Asker(tokio::sync::mpsc::UnboundedSender<Result<Value, String>>);
+
+impl OrderView for Asker {
+    fn on_page(&self, _: Page) {}
+
+    fn on_payment_request(&self, invoice: Value) {
+        let _ = self.0.send(Ok(invoice));
+    }
+
+    fn on_payment_offer(&self, _: PaymentOffer) {}
+
+    fn on_closed(&self, reason: Option<String>) {
+        let _ = self.0.send(Err(reason.unwrap_or_default()));
+    }
+}
+
+/// The invoice the portal at `uri` sends, or why it closed.
+async fn ask_portal(transport: &Transport, uri: CopUri) -> Result<Invoice, String> {
+    let (sender, mut answers) = tokio::sync::mpsc::unbounded_channel();
+    let _flow = OrderFlow::open(transport.endpoint(), uri, None, Arc::new(Asker(sender))).await?;
+    let invoice = answers.recv().await.unwrap()?;
+    Ok(serde_json::from_value(invoice).unwrap())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs internet access for iroh relays"]
 async fn gateway_issues_invoices_for_an_offline_payee() {
@@ -663,9 +688,14 @@ async fn gateway_issues_invoices_for_an_offline_payee() {
         100_000,
         DEFAULT_MIN_FINAL_TIMEOUT_SECS,
         Some("tip".into()),
+        Some(PayeeProfile {
+            name: Some("Ana".into()),
+            ..Default::default()
+        }),
     )
     .await
     .unwrap();
+    let portal = authorized.portal.as_ref().unwrap().as_str().to_string();
     // The providers' links are kept with the delegation; this gateway
     // hands out no management link.
     let delegation = payee.db.full_delegations().all().unwrap().remove(0);
@@ -681,26 +711,21 @@ async fn gateway_issues_invoices_for_an_offline_payee() {
                 "https://gateway.example/setup?token=t"
             ),
             (DelegationLinkKind::PreimageServers, "cop://servers#payee=p"),
+            (DelegationLinkKind::Portal, portal.as_str()),
         ]
     );
     assert_eq!(authorized.links.len(), 2);
 
-    // Anyone asks the gateway for an invoice paying the payee, which
-    // stays offline.
+    // Anyone opens the payee's portal for an invoice paying it, while
+    // it stays offline.
     let asker = Transport::bind_client([9; 32]).await.unwrap();
-    let ask = |amount_msat| {
-        GatewayRequest::GatewayInvoiceFor(GatewayInvoiceFor {
-            payee: payee.key(),
-            amount_msat,
-            expires_at: None,
-            description: Some("tip".into()),
-            metadata: Some(metadata("tip jar")),
-        })
+    let ask = |amount_msat: u64| {
+        let mut uri = CopUri::parse(&portal).unwrap();
+        uri.params
+            .insert("amount_msat".into(), amount_msat.to_string());
+        uri
     };
-    let invoice = match ask_gateway(&asker, &setup.endpoints.gateway, ask(20_000)).await {
-        GatewayResponse::GatewayInvoice(Ok(invoice)) => invoice,
-        other => panic!("expected an invoice, got {other:?}"),
-    };
+    let invoice = ask_portal(&asker, ask(20_000)).await.unwrap();
     invoice.verify().unwrap();
     assert!(matches!(invoice.receiver, InvoiceReceiver::Delegated(_)));
     assert_eq!(*invoice.receiver.payee(), payee.key());
@@ -708,28 +733,18 @@ async fn gateway_issues_invoices_for_an_offline_payee() {
 
     // Outside the authorized amounts, or for a payee that authorized
     // nothing, there is none.
-    assert!(matches!(
-        ask_gateway(&asker, &setup.endpoints.gateway, ask(200_000)).await,
-        GatewayResponse::GatewayInvoice(Err(_))
-    ));
+    assert!(ask_portal(&asker, ask(200_000)).await.is_err());
     let mut stranger = ask(20_000);
-    if let GatewayRequest::GatewayInvoiceFor(ref mut ask) = stranger {
-        ask.payee = endpoint_public_key(&[5; 32]);
-    }
-    assert!(matches!(
-        ask_gateway(&asker, &setup.endpoints.gateway, stranger).await,
-        GatewayResponse::GatewayInvoice(Err(_))
-    ));
+    let key = endpoint_public_key(&[5; 32]).to_string();
+    stranger.params.insert("payee".into(), key);
+    assert!(ask_portal(&asker, stranger).await.is_err());
     // The payee pinned what its invoices say: another description is
     // refused.
     let mut misdescribed = ask(20_000);
-    if let GatewayRequest::GatewayInvoiceFor(ref mut ask) = misdescribed {
-        ask.description = Some("tea".into());
-    }
-    assert!(matches!(
-        ask_gateway(&asker, &setup.endpoints.gateway, misdescribed).await,
-        GatewayResponse::GatewayInvoice(Err(_))
-    ));
+    misdescribed
+        .params
+        .insert("description".into(), "tea".into());
+    assert!(ask_portal(&asker, misdescribed).await.is_err());
     // Anyone sees the payee's public terms.
     match ask_gateway(
         &asker,
@@ -742,6 +757,9 @@ async fn gateway_issues_invoices_for_an_offline_payee() {
             assert!(known.accepting);
             assert_eq!(known.authorizations.len(), 1);
             assert_eq!(known.authorizations[0].max_amount_msat, 100_000);
+            assert_eq!(known.profile.unwrap().name.as_deref(), Some("Ana"));
+            let known = CopUri::parse(&known.portal.unwrap()).unwrap();
+            assert_eq!(known.payee(), Some(payee.key()));
         }
         other => panic!("expected the payee, got {other:?}"),
     }
@@ -762,10 +780,6 @@ async fn gateway_issues_invoices_for_an_offline_payee() {
     assert_eq!(
         report.claimed,
         vec![(invoice.body.payment_hash, network, to_payee.amount_msat)]
-    );
-    assert_eq!(
-        report.metadata,
-        vec![(invoice.body.payment_hash, metadata("tip jar"))]
     );
     assert_eq!(
         setup.locks(invoice.body.payment_hash, 3).1.state,
@@ -823,23 +837,19 @@ async fn gateway_issues_invoices_for_an_offline_payee() {
         .unwrap();
     assert_eq!(Bytes32(delegation.authorization_id.0), id);
     assert!(setup.gateway.delegations().unwrap().is_empty());
-    assert!(matches!(
-        ask_gateway(&asker, &setup.endpoints.gateway, ask(20_000)).await,
-        GatewayResponse::GatewayInvoice(Err(_))
-    ));
+    assert!(ask_portal(&asker, ask(20_000)).await.is_err());
     // Registered at the gateway again, it still gets no hash.
     let register = GatewayRequest::GatewayAuthorize {
         authorization: authorized.authorization.clone(),
         preimage_server_addrs: setup.endpoints.preimage_servers.servers.clone(),
+        profile: None,
     };
     assert!(matches!(
         ask_gateway(&payee.transport, &setup.endpoints.gateway, register).await,
         GatewayResponse::GatewayAuthorized(Ok(_))
     ));
-    assert!(matches!(
-        ask_gateway(&asker, &setup.endpoints.gateway, ask(20_000)).await,
-        GatewayResponse::GatewayInvoice(Err(reason)) if reason.contains("revoked")
-    ));
+    let error = ask_portal(&asker, ask(20_000)).await.unwrap_err();
+    assert!(error.contains("revoked"), "{error}");
 
     asker.close().await;
     payee.transport.close().await;

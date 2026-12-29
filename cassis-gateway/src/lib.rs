@@ -10,8 +10,8 @@
 //!   payee then signs the invoice too.
 //! * Or a payee hands the gateway a standing authorization
 //!   ([`GatewayRequest::GatewayAuthorize`]), and anyone can then have the
-//!   gateway issue invoices in the payee's name
-//!   ([`GatewayRequest::GatewayInvoiceFor`]), for hashes the gateway asks
+//!   gateway issue invoices in the payee's name, on its [`portal`], for
+//!   hashes the gateway asks
 //!   any server of the payee's preimage server group for, attested by
 //!   enough of the group.
 //!
@@ -34,9 +34,11 @@
 pub mod admin;
 pub mod config;
 pub mod db;
+pub mod portal;
 
 use crate::db::{
-    Db, HandledDelegation, HandledDelegationId, PayeeHtlc, PayeeHtlcHash, PayeeOutcome,
+    Db, HandledDelegation, HandledDelegationId, HandledProfile, HandledProfileId, PayeeHtlc,
+    PayeeHtlcHash, PayeeOutcome,
 };
 use cassis_core::network::{Htlc, InvoiceTarget, Network, NetworkId, OutgoingState};
 use cassis_core::offline::{
@@ -49,8 +51,8 @@ use cassis_core::protocol::{
 };
 use cassis_core::receive::{
     AcceptedPreimageServers, AuthorizationSummary, GatewayHtlc, GatewayHtlcState, GatewayInfo,
-    GatewayInfoTerms, GatewayInvoiceFor, GatewayInvoiceRequest, GatewayPayee, GatewayRegistration,
-    GatewayRequest, GatewayResponse, GatewayService, IssuedHash, ManagementAction, PreimageRelease,
+    GatewayInfoTerms, GatewayInvoiceRequest, GatewayPayee, GatewayRegistration, GatewayRequest,
+    GatewayResponse, GatewayService, IssuedHash, ManagementAction, PayeeProfile, PreimageRelease,
     PreimageRequest, PreimageResponse, PreimageService,
 };
 use cassis_core::transport::{Handler, PeerAddr, Services, Transport};
@@ -139,6 +141,14 @@ struct Inner {
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
 }
 
+/// An invoice asked for under a payee's standing authorizations.
+pub(crate) struct InvoiceFor {
+    pub payee: PublicKey,
+    pub amount_msat: u64,
+    /// Unless the authorization pins one.
+    pub description: Option<String>,
+}
+
 /// A COMMIT checked against the invoice its metadata carries.
 struct Forward {
     issuances: Vec<PreimageIssuance>,
@@ -172,6 +182,7 @@ impl Gateway {
             tasks: Default::default(),
         }));
         gateway.resume()?;
+        cassis_cop::serve_portal(&transport, Arc::new(portal::Portal::new(gateway.clone())));
         let handling = gateway.clone();
         let hop: Handler = Arc::new(move |request, peer| {
             let gateway = handling.clone();
@@ -300,17 +311,15 @@ impl Gateway {
             GatewayRequest::GatewayAuthorize {
                 authorization,
                 preimage_server_addrs,
+                profile,
             } => GatewayResponse::GatewayAuthorized(log_refusal(
                 "authorization",
-                self.authorize(authorization, preimage_server_addrs, peer)
+                self.authorize(authorization, preimage_server_addrs, profile, peer)
                     .await,
             )),
             GatewayRequest::GatewayPayee { payee } => {
                 GatewayResponse::GatewayPayee(self.payee(&payee))
             }
-            GatewayRequest::GatewayInvoiceFor(request) => GatewayResponse::GatewayInvoice(
-                log_refusal("invoice", self.invoice_for(request).await),
-            ),
             GatewayRequest::GatewayInvoice(request) => GatewayResponse::GatewayInvoice(
                 log_refusal("invoice", self.invoice(request, peer).await),
             ),
@@ -347,6 +356,7 @@ impl Gateway {
                 accepted: Vec::new(),
             },
             fees: None,
+            fiat: Vec::new(),
             management: false,
         }
     }
@@ -374,7 +384,63 @@ impl Gateway {
         Ok(GatewayPayee {
             authorizations,
             accepting,
+            portal: Some(self.portal_of(payee)),
+            profile: self.profile_of(payee)?,
         })
+    }
+
+    /// The `cop:` URI where anyone pays `payee`.
+    pub fn portal_of(&self, payee: &PublicKey) -> String {
+        let params = [("payee".to_string(), payee.to_string())].into();
+        cassis_cop::portal_uri(self.0.transport.endpoint(), params).to_string()
+    }
+
+    pub(crate) fn profile_of(&self, payee: &PublicKey) -> Result<Option<PayeeProfile>, String> {
+        let profile = self
+            .db()
+            .handled_profiles()
+            .get(HandledProfileId(*payee.as_bytes()))
+            .map_err(db_error)?;
+        Ok(profile.map(|profile| PayeeProfile {
+            name: profile.name,
+            image: profile.image,
+            message: profile.message,
+        }))
+    }
+
+    /// The standing authorizations of `payee` that are in force.
+    pub(crate) fn authorizations_of(
+        &self,
+        payee: &PublicKey,
+    ) -> Result<Vec<(PayeeGatewayReceiveAuthorization, Vec<PeerAddr>)>, String> {
+        let now = unix_now();
+        let mut found = Vec::new();
+        for delegation in self
+            .db()
+            .handled_delegations()
+            .by_payee(*payee.as_bytes())
+            .map_err(db_error)?
+        {
+            let authorization =
+                PayeeGatewayReceiveAuthorization::try_from(&delegation.authorization)?;
+            if authorization.is_valid_at(now) {
+                let addrs = delegation
+                    .preimage_server_addrs
+                    .iter()
+                    .map(PeerAddr::try_from)
+                    .collect::<Result<Vec<_>, String>>()?;
+                found.push((authorization, addrs));
+            }
+        }
+        Ok(found)
+    }
+
+    /// Whether the payer's HTLC for `payment_hash` was claimed.
+    pub(crate) fn is_paid(&self, payment_hash: &Bytes32) -> bool {
+        self.db()
+            .payee_htlcs()
+            .get(PayeeHtlcHash(payment_hash.0))
+            .is_ok_and(|htlc| htlc.is_some_and(|htlc| htlc.settled))
     }
 
     /// Forget the standing authorization `id`, if `peer` gave it.
@@ -619,6 +685,7 @@ impl Gateway {
         &self,
         authorization: PayeeGatewayReceiveAuthorization,
         addrs: Vec<PeerAddr>,
+        profile: Option<PayeeProfile>,
         peer: PublicKey,
     ) -> Result<GatewayRegistration, String> {
         self.check_authorization(
@@ -664,40 +731,37 @@ impl Gateway {
                 registered_at: unix_now(),
             })
             .map_err(db_error)?;
+        if let Some(profile) = profile {
+            let profile = profile.cleaned();
+            self.db()
+                .handled_profiles()
+                .upsert(&HandledProfile {
+                    payee: HandledProfileId(*peer.as_bytes()),
+                    name: profile.name,
+                    image: profile.image,
+                    message: profile.message,
+                })
+                .map_err(db_error)?;
+        }
         Ok(GatewayRegistration {
             authorization: id,
             management: None,
+            portal: Some(self.portal_of(&peer)),
         })
     }
 
     /// An invoice in the name of an offline payee, under its standing
     /// authorization that runs longest among those allowing the amount;
     /// its description is the one that authorization pins, if any.
-    async fn invoice_for(&self, request: GatewayInvoiceFor) -> Result<Invoice, String> {
+    pub(crate) async fn invoice_for(&self, request: InvoiceFor) -> Result<Invoice, String> {
         let now = unix_now();
-        let mut candidates = Vec::new();
-        for delegation in self
-            .db()
-            .handled_delegations()
-            .by_payee(*request.payee.as_bytes())
-            .map_err(db_error)?
-        {
-            let authorization =
-                PayeeGatewayReceiveAuthorization::try_from(&delegation.authorization)?;
-            if authorization.is_valid_at(now)
-                && authorization.allows_amount(request.amount_msat)
-                && authorization.allows_description(request.description.as_deref())
-            {
-                let addrs = delegation
-                    .preimage_server_addrs
-                    .iter()
-                    .map(PeerAddr::try_from)
-                    .collect::<Result<Vec<_>, String>>()?;
-                candidates.push((authorization, addrs));
-            }
-        }
-        let (authorization, addrs) = candidates
+        let (authorization, addrs) = self
+            .authorizations_of(&request.payee)?
             .into_iter()
+            .filter(|(authorization, _)| {
+                authorization.allows_amount(request.amount_msat)
+                    && authorization.allows_description(request.description.as_deref())
+            })
             .max_by_key(|(authorization, _)| authorization.valid_until)
             .ok_or("this payee authorized no invoice like this one")?;
         // The payee may pin what its invoices say: then they say that.
@@ -705,17 +769,15 @@ impl Gateway {
             .description
             .clone()
             .or_else(|| request.description.clone());
-        let expires_at = request
-            .expires_at
-            .unwrap_or(now + self.policy().default_invoice_expiry_secs)
-            .min(authorization.valid_until);
+        let expires_at =
+            (now + self.policy().default_invoice_expiry_secs).min(authorization.valid_until);
         if expires_at <= now {
             return Err("invoice expiry must be in the future".into());
         }
         let issue = PreimageRequest::PreimageIssue {
             authorization: authorization.clone(),
             amount_msat: request.amount_msat,
-            metadata: request.metadata.clone(),
+            metadata: None,
         };
         let servers = preimage_server_addrs(&authorization, &addrs);
         let issued: IssuedHash = self
@@ -726,7 +788,7 @@ impl Gateway {
                         &issued.issuances,
                         &issued.payment_hash,
                         request.amount_msat,
-                        request.metadata.as_ref(),
+                        None,
                     )?;
                     Ok(issued)
                 }
@@ -742,7 +804,7 @@ impl Gateway {
             authorization: authorization.clone(),
             preimage_server_addrs: addrs,
             expires_at,
-            payee_metadata: request.metadata,
+            payee_metadata: None,
         };
         let carried = GatewayMetadata::sign(
             &self.0.endpoint_secret,

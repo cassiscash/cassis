@@ -9,8 +9,8 @@
 //!   was released for it ([`PreimageRequest::PreimagePayments`]).
 //! * [`GatewayService`], on [`GATEWAY_ALPN`]: a payee registers a
 //!   standing authorization ([`GatewayRequest::GatewayAuthorize`]), and
-//!   anyone has the gateway issue invoices in its name
-//!   ([`GatewayRequest::GatewayInvoiceFor`]).
+//!   gets the portal where anyone is issued invoices in its name
+//!   ([`GatewayRegistration::portal`]).
 //!
 //! The sender of every request is the key its connection authenticates,
 //! so none carries a signature of its own. The signed statements they
@@ -167,12 +167,13 @@ pub enum GatewayRequest {
     GatewayAuthorize {
         authorization: PayeeGatewayReceiveAuthorization,
         preimage_server_addrs: Vec<PeerAddr>,
+        /// Replaces the one the gateway has, which stays when absent.
+        profile: Option<PayeeProfile>,
     },
     /// Anyone: the payee's standing authorizations here.
     GatewayPayee {
         payee: PublicKey,
     },
-    GatewayInvoiceFor(GatewayInvoiceFor),
     GatewayInvoice(GatewayInvoiceRequest),
     /// Payee: issue no more invoices under this authorization.
     GatewayRevoke {
@@ -214,6 +215,9 @@ pub struct GatewayInfo {
     pub preimage_servers: AcceptedPreimageServers,
     /// Informational: how a gateway charges is its own business.
     pub fees: Option<String>,
+    /// The ISO 4217 codes its portals convert amounts from.
+    #[serde(default)]
+    pub fiat: Vec<String>,
     /// Whether it hands out management links.
     pub management: bool,
 }
@@ -240,6 +244,40 @@ pub struct AcceptedPreimageServer {
     pub name: Option<String>,
 }
 
+/// How a payee asks to be shown to payers. Its own claims: only its key
+/// is authenticated.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PayeeProfile {
+    pub name: Option<String>,
+    /// An `https:` or `data:image/` URL.
+    pub image: Option<String>,
+    pub message: Option<String>,
+}
+
+impl PayeeProfile {
+    pub const MAX_NAME_CHARS: usize = 80;
+    pub const MAX_MESSAGE_CHARS: usize = 640;
+    pub const MAX_IMAGE_BYTES: usize = 64 * 1024;
+
+    /// Within the limits: texts cut, and an unusable image dropped.
+    pub fn cleaned(self) -> Self {
+        let cut = |text: Option<String>, max: usize| {
+            text.map(|text| text.trim().chars().take(max).collect::<String>())
+                .filter(|text| !text.is_empty())
+        };
+        Self {
+            name: cut(self.name, Self::MAX_NAME_CHARS),
+            image: self.image.filter(|url| Self::usable_image(url)),
+            message: cut(self.message, Self::MAX_MESSAGE_CHARS),
+        }
+    }
+
+    pub fn usable_image(url: &str) -> bool {
+        (url.starts_with("https://") || url.starts_with("data:image/"))
+            && url.len() <= Self::MAX_IMAGE_BYTES
+    }
+}
+
 /// A standing authorization the gateway took.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GatewayRegistration {
@@ -248,6 +286,9 @@ pub struct GatewayRegistration {
     /// A bearer link to the gateway's own settings for the payee, if it
     /// hands them out (see `SPEC.md`, 5.6).
     pub management: Option<String>,
+    /// The payee's default portal, a `cop:` URI (see `SPEC.md`, 5.5.4),
+    /// unless it is turned off.
+    pub portal: Option<String>,
 }
 
 /// What a gateway answers [`GatewayRequest::GatewayPayee`] with.
@@ -256,6 +297,9 @@ pub struct GatewayPayee {
     pub authorizations: Vec<AuthorizationSummary>,
     /// Whether an invoice can be made now.
     pub accepting: bool,
+    /// As in [`GatewayRegistration::portal`].
+    pub portal: Option<String>,
+    pub profile: Option<PayeeProfile>,
 }
 
 /// The public terms of a standing authorization.
@@ -334,20 +378,6 @@ pub struct GatewayInvoiceRequest {
     pub metadata: Option<Metadata>,
 }
 
-/// Anyone to gateway: an invoice paying `payee`, issued under one of
-/// its standing authorizations.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct GatewayInvoiceFor {
-    pub payee: PublicKey,
-    pub amount_msat: u64,
-    /// The gateway's default, capped by the authorization, when absent.
-    pub expires_at: Option<u64>,
-    /// Unless the payee's authorization pins a description: then the
-    /// invoice says that, and this asks for it or names none.
-    pub description: Option<String>,
-    pub metadata: Option<Metadata>,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -371,5 +401,17 @@ mod tests {
         let released =
             serde_json::to_value(PreimageResponse::PreimageReleased(Ok(Bytes32([1; 32])))).unwrap();
         assert_eq!(released["PreimageReleased"]["Ok"], "01".repeat(32));
+    }
+
+    #[test]
+    fn profiles_are_cut_to_the_limits() {
+        let profile = PayeeProfile {
+            name: Some(format!("  {}", "é".repeat(100))),
+            image: Some("http://example.com/me.png".into()),
+            message: Some("  ".into()),
+        }
+        .cleaned();
+        assert_eq!(profile.name.unwrap().chars().count(), 80);
+        assert!(profile.image.is_none() && profile.message.is_none());
     }
 }

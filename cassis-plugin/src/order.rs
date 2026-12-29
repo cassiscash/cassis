@@ -8,6 +8,7 @@ use crate::types::{InvoiceRequest, InvoiceSummary};
 use cassis_cop::page::page_to_json;
 use cassis_cop::{Mode, OrderFlow, OrderView, Page, Value};
 use cassis_core::wallet_api;
+use iroh::PublicKey;
 use std::sync::{Arc, Mutex};
 use tracing::warn;
 
@@ -66,13 +67,16 @@ pub trait OrderListener: Send + Sync {
 /// told of.
 pub(crate) struct View {
     listener: Arc<dyn OrderListener>,
+    /// The only one its invoices may pay, if the link names one.
+    payee: Option<PublicKey>,
     offer: Mutex<Option<PaymentOffer>>,
 }
 
 impl View {
-    pub fn new(listener: Arc<dyn OrderListener>) -> Self {
+    pub fn new(listener: Arc<dyn OrderListener>, payee: Option<PublicKey>) -> Self {
         Self {
             listener,
+            payee,
             offer: Mutex::new(None),
         }
     }
@@ -86,8 +90,12 @@ impl OrderView for View {
     fn on_payment_request(&self, invoice: Value) {
         match wallet_api::parse_invoice(&invoice.to_string())
             .map_err(CassisError::invalid)
-            .and_then(|invoice| InvoiceSummary::of(&invoice))
-        {
+            .and_then(|invoice| match self.payee {
+                Some(payee) if payee != *invoice.receiver.payee() => Err(CassisError::invalid(
+                    "it pays another payee than the link's",
+                )),
+                _ => InvoiceSummary::of(&invoice),
+            }) {
             Ok(invoice) => self.listener.on_payment_request(invoice),
             Err(error) => warn!("order: ignoring an invoice: {error}"),
         }

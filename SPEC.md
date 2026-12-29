@@ -455,8 +455,8 @@ At a glance, with a group of A and B and a threshold of 2:
 ```
 Payee                 A           B                Gateway                 Payer
   | GatewayAuthorize -------------------------------->|                       |
-  | <--------------------------- management link -----|                       |
-  |   ... offline ...                                 |<-- GatewayInvoiceFor -|
+  | <------------------- portal, management link -----|                       |
+  |   ... offline ...                                 |<-- opens the portal --|
   |                     |<-- PreimageIssue -----------|                       |
   |                     |<==========>| attest H       |                       |
   |                     |--- H, attestations of A, B ->| check each one        |
@@ -713,12 +713,14 @@ authorization any more, whatever the gateway does.
   },
   "preimage_servers": {"accept_any": false, "accepted": [{"id": "<key>", "relay": null, "name": "..."}]},
   "fees": "free text",
+  "fiat": ["EUR", "USD"],
   "management": true
 }}
 ```
 
 `networks`: where payers can pay the gateway. `fees` is informational:
-how a gateway charges is its own business (5.6). `management`: whether
+how a gateway charges is its own business (5.6). `fiat`: the ISO 4217
+codes its portals convert amounts from now (5.5.4). `management`: whether
 it hands out management links.
 
 #### 5.5.2 `GatewayAuthorize` — payee only
@@ -728,7 +730,8 @@ Registers a standing authorization.
 ```json
 {"GatewayAuthorize": {
   "authorization": { ... },
-  "preimage_server_addrs": [{"id": "<key A>", "relay": "..."}, {"id": "<key B>", "relay": "..."}]
+  "preimage_server_addrs": [{"id": "<key A>", "relay": "..."}, {"id": "<key B>", "relay": "..."}],
+  "profile": {"name": "Ana", "image": "https://...", "message": "Thanks!"} | null
 }}
 ```
 
@@ -736,17 +739,29 @@ Registers a standing authorization.
 lists. The gateway checks that the authorization names it, that its
 terms are within the gateway's, that it can pay on at least one
 destination, that it accepts the servers, and that they answer `Info`
-with the authorization's group. It answers
+with the authorization's group.
+
+`profile`: how the payee asks to be shown to payers, each field a string
+or null. `name` has at most 80 characters and `message` 640; `image` is
+an `https:` or `data:image/` URL of at most 64 KiB. A profile replaces
+the one the gateway has; null leaves it. Showing it is up to the
+gateway, which may cut or drop any of it, and does not refuse an
+authorization over it. It is not part of what the payee signs, and
+wallets ask the user before sending one.
+
+It answers
 
 ```json
 {"GatewayAuthorized": {"Ok": {
   "authorization": "<authorization id>",
-  "management": "https://gateway.example/manage?token=<secret>" | null
+  "management": "https://gateway.example/manage?token=<secret>" | null,
+  "portal": "cop://<gateway key>?_relay=...#payee=<key>" | null
 }}}
 ```
 
-Registering again replaces the addresses and answers the current
-management link.
+`portal`: the payee's default portal (5.5.4), null if the gateway has it
+turned off. Registering again replaces the addresses and answers the
+current links.
 
 #### 5.5.3 `GatewayPayee` — anyone
 
@@ -766,42 +781,69 @@ answered
     "description": null,
     "networks": ["cashu::mint.example.com"]
   }],
-  "accepting": true
+  "accepting": true,
+  "portal": "cop://<gateway key>?_relay=...#payee=<key>" | null,
+  "profile": {"name": "Ana", "image": null, "message": null} | null
 }}}
 ```
 
 `accepting`: whether an invoice can be made now (an authorization is
-valid, the payee did not pause it from the dashboard, ...). Gateways may
-add display fields set from the dashboard (a name, an image); payers
-must not take them as authenticated.
+valid, the payee did not pause it from the dashboard, ...). `portal` is
+as in 5.5.2. `profile` is what the gateway shows of the payee, as
+registered or as changed from the dashboard: payers must not take it as
+authenticated.
 
-#### 5.5.4 `GatewayInvoiceFor` — anyone
+#### 5.5.4 The default portal — anyone
 
-An invoice paying the payee, made under one of its standing
-authorizations: what payers, shops and payment pages ask for.
+Not a request: a Cassis Order Protocol portal on the gateway's endpoint,
+where anyone gets invoices paying the payee, made under its standing
+authorizations. Gateways should serve one for every payee that has any.
+Its URI is what the payee hands out, as a link or a QR code:
 
-```json
-{"GatewayInvoiceFor": {
-  "payee": "<key>",
-  "amount_msat": 21000000,
-  "expires_at": 1765472400 | null,
-  "description": "order 42" | null,
-  "metadata": "<base64>" | null
-}}
+```
+cop://<gateway key>[?_relay=<relay>]#payee=<payee key>
 ```
 
-The gateway picks, among the payee's valid authorizations allowing the
-amount and description, the one that runs longest; asks any server of
-its group for a hash (5.4.2); checks each issuance it gets (3.5); and
-answers a delegated invoice:
+Whoever opens it names an amount and is sent a delegated invoice in
+COP's `invoice` message. The rest of the page is the gateway's business:
+the payee's profile, other currencies, a note.
 
-```json
-{"GatewayInvoice": {"Ok": { ... }}}
-```
+These parameters may be added to the URI, by the payee or by whoever has
+it, such as a shop:
 
-The description is the one the authorization pins, if it pins one. The
-expiry defaults to the gateway's and is capped by the authorization's
+- `amount_msat`: the amount, in decimal. The portal sends the invoice
+  straight away or, if it cannot, ends the flow with the reason in
+  `close`.
+- `fiat`: an ISO 4217 code, such as `EUR`. The portal takes the amount in
+  that currency and converts it.
+- `amount_fiat`: with `fiat`, the amount in that currency, in decimal
+  with an optional `.` (`4.50`). The portal converts it and sends the
+  invoice straight away, or ends the flow, as for `amount_msat`.
+- `description`: what the invoice says.
+
+`amount_msat` excludes the other two, and `amount_fiat` needs `fiat`: a
+portal ends the flow of a URI that breaks this. The gateway converts at
+its own rate when it makes the invoice, whose amount stays the same from
+then on. One that has no rate for the currency ends the flow if there is
+an `amount_fiat`; otherwise it may take the amount in another unit. The
+invoice says only what it comes to in bitcoin, which is what the payer's
+wallet shows and pays.
+
+Gateways may define others, and ignore those they do not know.
+
+For each invoice the gateway picks, among the payee's valid
+authorizations allowing the amount and description, the one that runs
+longest; asks any server of its group for a hash (5.4.2); and checks each
+issuance it gets (3.5). The description is the one the authorization
+pins, if it pins one, and the expiry is capped by the authorization's
 end.
+
+The gateway could name itself as the payee of what it sends. So:
+
+- a payee's wallet hands out a portal only if its URI has the gateway's
+  key as the endpoint and the payee's own as `payee`;
+- a payer's wallet that opens a `cop:` URI whose `payee` is a key refuses
+  every invoice of that flow that pays another payee.
 
 #### 5.5.5 `GatewayInvoice` — payee only
 
@@ -918,10 +960,10 @@ displays.
 **Setting up.** The wallet picks a gateway and a preimage server group;
 asks the gateway and a server of the group for `Info`; signs a standing
 authorization naming the group's servers and threshold, for destinations
-on networks both support; registers it (5.5.2) and keeps the management
-link.
+on networks both support; registers it (5.5.2), with a profile if the
+user wants one; and keeps the management link and the portal.
 
-**Being paid.** Someone asks the gateway for an invoice (5.5.4). The
+**Being paid.** Someone opens the payee's portal for an invoice (5.5.4). The
 payer pays it as in section 2. On COMMIT the gateway funds an HTLC to
 the payee, asks a server of the group (or several) for the preimage
 (5.4.3), claims the payer's HTLC with it and answers the COMMIT.
