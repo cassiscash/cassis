@@ -5,11 +5,13 @@
 
 use crate::error::CassisError;
 use crate::events::{CassisListener, Listener, watch};
+use crate::gateway::{self, Offline};
 use crate::order::{OrderListener, OrderSession, View};
 use crate::portal::{Portal, PortalListener};
 use crate::types::{
-    Direction, InvoiceRecord, InvoiceRequest, InvoiceState, InvoiceSummary, PaymentRecord,
-    PaymentReport, PaymentStatus, PaymentUpdate, RouteChoice, hex, parse_network,
+    Direction, GatewayAccount, GatewayLink, GatewayProfile, GatewayProviders, GatewayStatus,
+    InvoiceRecord, InvoiceRequest, InvoiceState, InvoiceSummary, PaymentRecord, PaymentReport,
+    PaymentStatus, PaymentUpdate, RouteChoice, hex, parse_network,
 };
 use crate::wallet::{HostWallet, HtlcWallet};
 use cassis_cop::{CopUri, OrderFlow};
@@ -64,12 +66,13 @@ pub struct CassisInfo {
 
 /// What payments, orders and the portal share.
 pub(crate) struct Inner {
-    keys: NodeKeys,
-    db: Arc<Db>,
+    pub(crate) keys: NodeKeys,
+    pub(crate) db: Arc<Db>,
     relays: Vec<String>,
     span: Span,
     listener: Listener,
     wallets: Mutex<HashMap<NetworkId, Hosted>>,
+    pub(crate) offline: Offline,
 }
 
 /// What pays and is paid on one network: the host's hooks, or, for Rust
@@ -99,7 +102,7 @@ impl Hosted {
 
 impl Inner {
     /// The networks the host registered a wallet for, sorted.
-    fn network_ids(&self) -> Vec<NetworkId> {
+    pub(crate) fn network_ids(&self) -> Vec<NetworkId> {
         let mut ids: Vec<_> = lock(&self.wallets).keys().cloned().collect();
         ids.sort();
         ids
@@ -177,8 +180,7 @@ impl Cassis {
         self.host(adapter.id(), Hosted::Network(adapter)).await;
     }
 
-    /// Stop paying and being paid on `network`: what is in flight there
-    /// waits for it to be added again.
+    /// [`Cassis::remove_wallet`], for either kind.
     pub async fn remove_network(&self, network: &NetworkId) {
         let lifecycle = self.lifecycle.lock().await;
         if let Some(node) = &lifecycle.running {
@@ -187,6 +189,7 @@ impl Cassis {
             node.remove_receiver(network);
         }
         lock(&self.inner.wallets).remove(network);
+        self.inner.offline.removed(network);
     }
 
     async fn host(&self, network: NetworkId, hosted: Hosted) {
@@ -195,6 +198,7 @@ impl Cassis {
         if let Some(node) = &lifecycle.running {
             hosted.attach(node, &network);
         }
+        self.inner.offline.added(&network);
         lock(&self.inner.wallets).insert(network, hosted);
     }
 
@@ -214,6 +218,7 @@ impl Cassis {
                 span: info_span!("node", node = "plugin"),
                 listener: Listener::default(),
                 wallets: Default::default(),
+                offline: Default::default(),
             }),
             portal: Default::default(),
             lifecycle: Default::default(),
@@ -264,9 +269,18 @@ impl Cassis {
         Ok(())
     }
 
+    /// Stop paying and being paid on `network`: what is in flight there
+    /// waits for its wallet to be added again. A gateway stops paying
+    /// there too, once told, while running (see `gateway_account`). A
+    /// wallet merely not added yet stays registered with it.
+    pub async fn remove_wallet(&self, network: String) -> Result<(), CassisError> {
+        self.remove_network(&parse_network(&network)?).await;
+        Ok(())
+    }
+
     /// Bind the iroh endpoint and serve: answer payers, settle what was
-    /// funded, serve the portal if there is one, report through the
-    /// listener. Does nothing if running.
+    /// funded, claim what a gateway took meanwhile, serve the portal if
+    /// there is one, report through the listener. Does nothing if running.
     pub async fn start(&self) -> Result<(), CassisError> {
         let mut lifecycle = self.lifecycle.lock().await;
         if lifecycle.closed {
@@ -292,6 +306,7 @@ impl Cassis {
             hosted.attach(&node, network);
         }
         node.spawn(watch(inner.db.clone(), inner.listener.clone()));
+        node.spawn(gateway::upkeep(inner.clone(), node.clone()));
         if let Some(listener) = lock(&self.portal).clone() {
             serve(inner, &node, listener);
         }
@@ -408,11 +423,64 @@ impl Cassis {
         Ok(report)
     }
 
-    /// Claim what payees claimed and refund what expired, now, instead
-    /// of at the next round of the background settlement.
+    /// Claim what payees claimed, refund what expired, and claim what a
+    /// gateway took, now, instead of at the next round in the background.
     pub async fn sync(&self) -> Result<(), CassisError> {
-        self.running().await?.settle_once().await;
-        Ok(())
+        let node = self.running().await?;
+        node.settle_once().await;
+        gateway::redeem(&self.inner, &node, true).await
+    }
+
+    /// Be paid through a gateway while the host is closed or suspended, in
+    /// place of the one before: it takes the payments and locks each one
+    /// to the host, and the preimage servers check that it did before it
+    /// can keep the payer's money. Covers every network with a wallet but
+    /// those that need the payee online (`lightning`, `licash`, `spark`).
+    ///
+    /// `max_offline_secs`: how long the host may stay closed before a
+    /// payment may go back; 30 days when `None`, less if the gateway
+    /// allows less.
+    pub async fn register_gateway(
+        &self,
+        providers: GatewayProviders,
+        max_offline_secs: Option<u64>,
+        profile: Option<GatewayProfile>,
+    ) -> Result<GatewayAccount, CassisError> {
+        let node = self.running().await?;
+        gateway::register(&self.inner, &node, providers, max_offline_secs, profile).await
+    }
+
+    /// Stop being paid through the gateway. What it took already is still
+    /// claimed. Fails, and stays registered, if the gateway or a preimage
+    /// server could not be told, unless `force`.
+    pub async fn leave_gateway(&self, force: bool) -> Result<(), CassisError> {
+        gateway::leave(&self.inner, &self.running().await?, force).await
+    }
+
+    /// The registration with a gateway, if there is one.
+    pub fn gateway_account(&self) -> Result<Option<GatewayAccount>, CassisError> {
+        gateway::account(&self.inner.db)
+    }
+
+    /// Ask the gateway whether it can take a payment now: worth doing
+    /// before showing its link.
+    pub async fn check_gateway(&self) -> Result<GatewayStatus, CassisError> {
+        gateway::check(&self.inner, &self.running().await?).await
+    }
+
+    /// The `cop://` link payers open to pay through the gateway, any
+    /// number of times.
+    pub fn gateway_link(&self, link: GatewayLink) -> Result<String, CassisError> {
+        gateway::payment_link(&self.inner.db, link)
+    }
+
+    /// [`Cassis::create_invoice`], paid to the gateway: the host may be
+    /// closed when it is.
+    pub async fn create_gateway_invoice(
+        &self,
+        request: InvoiceRequest,
+    ) -> Result<InvoiceSummary, CassisError> {
+        gateway::create_invoice(&self.inner, &self.running().await?, request).await
     }
 
     /// Money that moved in and out, and outgoing payments still

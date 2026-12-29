@@ -3,6 +3,7 @@
 
 use crate::error::CassisError;
 use cassis_core::protocol::Invoice;
+use cassis_core::receive::PayeeProfile;
 use cassis_core::routing::RouteAnnouncement;
 use cassis_core::{Bytes32, NetworkId};
 use cassis_node::node::{PayFailure, PayPhase, PayReport, PayRoute};
@@ -207,7 +208,7 @@ pub struct PaymentUpdate {
     pub status: PaymentStatus,
 }
 
-/// An invoice of this node was paid.
+/// An invoice of this node was paid, or a gateway was in its place.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct IncomingPayment {
@@ -257,6 +258,83 @@ pub struct InvoiceRecord {
     pub state: InvoiceState,
     pub created_at: u64,
     pub settled_at: Option<u64>,
+}
+
+/// The gateway and the preimage servers to be paid through while the
+/// host is closed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct GatewayProviders {
+    /// Its iroh key, its `cassis-gateway://` address, or a web address
+    /// whose page has that in a `<link rel="cassis-gateway">`.
+    pub gateway: String,
+    /// Likewise (`cassis-preimage-server`): one, or every one of a group
+    /// that must all agree to each payment.
+    pub preimage_servers: Vec<String>,
+}
+
+/// How the gateway's page shows the payee.
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct GatewayProfile {
+    pub name: Option<String>,
+    /// An `https:` or `data:image/` URL.
+    pub image: Option<String>,
+    pub message: Option<String>,
+}
+
+/// The registration with a gateway.
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct GatewayAccount {
+    /// Their addresses, as found when registering.
+    pub providers: GatewayProviders,
+    /// The `cop://` link payers open, for any amount (see
+    /// `Cassis::gateway_link`).
+    pub portal: String,
+    /// The user's private page at the gateway: a web address for a
+    /// browser, or a `cop://` one for `open_order`. Never to be shared.
+    pub management: Option<String>,
+    /// Where the gateway may pay the host.
+    pub networks: Vec<String>,
+    /// Unix seconds; renewed before, while running.
+    pub valid_until: u64,
+    /// How long the host may stay closed before a payment may go back.
+    pub max_offline_secs: u64,
+}
+
+/// A gateway that can take a payment now.
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct GatewayStatus {
+    /// The currencies its links may ask for (ISO 4217 codes).
+    pub fiat: Vec<String>,
+    /// What it charges, in its own words.
+    pub fees: Option<String>,
+}
+
+/// What a gateway link asks for; the payer picks the amount if it has
+/// none.
+#[derive(Clone, Debug, Default)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct GatewayLink {
+    /// Excludes the fiat fields.
+    pub amount_msat: Option<u64>,
+    /// An ISO 4217 code: alone, the payer types the amount in it.
+    pub fiat: Option<String>,
+    /// In decimal (`4.50`), converted when paid. Needs `fiat`.
+    pub amount_fiat: Option<String>,
+    pub description: Option<String>,
+}
+
+impl From<GatewayProfile> for PayeeProfile {
+    fn from(profile: GatewayProfile) -> Self {
+        Self {
+            name: profile.name,
+            image: profile.image,
+            message: profile.message,
+        }
+    }
 }
 
 pub(crate) fn parse_network(spec: &str) -> Result<NetworkId, CassisError> {

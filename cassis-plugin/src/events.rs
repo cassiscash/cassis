@@ -21,7 +21,8 @@ pub trait CassisListener: Send + Sync {
     /// pending settled in the background.
     fn on_payment_update(&self, update: PaymentUpdate);
 
-    /// An invoice was paid: the money is in the host's wallet already.
+    /// An invoice was paid, or what a gateway took was claimed: the money
+    /// is in the host's wallet already.
     fn on_incoming(&self, payment: IncomingPayment);
 }
 

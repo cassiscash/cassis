@@ -3,10 +3,11 @@
 
 use crate::api::hooks::{DartWallet, DoneReply, OutgoingReply, TextReply};
 use cassis_plugin::{
-    Cassis, CassisConfig, CassisError, CassisInfo, CassisListener, FundRequest, HtlcInfo,
-    IncomingPayment, InvoiceRecord, InvoiceRequest, InvoiceSummary, OrderListener, OrderMode,
-    OrderSession, PaymentOffer, PaymentRecord, PaymentReport, PaymentUpdate, PortalAction,
-    PortalHello, PortalListener, PortalMetadata, PortalSession, RouteChoice,
+    Cassis, CassisConfig, CassisError, CassisInfo, CassisListener, FundRequest, GatewayAccount,
+    GatewayLink, GatewayProfile, GatewayProviders, GatewayStatus, HtlcInfo, IncomingPayment,
+    InvoiceRecord, InvoiceRequest, InvoiceSummary, OrderListener, OrderMode, OrderSession,
+    PaymentOffer, PaymentRecord, PaymentReport, PaymentUpdate, PortalAction, PortalHello,
+    PortalListener, PortalMetadata, PortalSession, RouteChoice,
 };
 use flutter_rust_bridge::{DartFnFuture, frb};
 use std::collections::HashMap;
@@ -86,6 +87,10 @@ impl CassisPlugin {
             .await
     }
 
+    pub async fn remove_wallet(&self, network: String) -> Result<(), CassisError> {
+        self.0.remove_wallet(network).await
+    }
+
     pub async fn start(&self) -> Result<(), CassisError> {
         self.0.start().await
     }
@@ -132,6 +137,42 @@ impl CassisPlugin {
 
     pub async fn sync(&self) -> Result<(), CassisError> {
         self.0.sync().await
+    }
+
+    /// Be paid through a gateway while the app is closed (see
+    /// `Cassis::register_gateway`).
+    pub async fn register_gateway(
+        &self,
+        providers: GatewayProviders,
+        max_offline_secs: Option<u64>,
+        profile: Option<GatewayProfile>,
+    ) -> Result<GatewayAccount, CassisError> {
+        self.0
+            .register_gateway(providers, max_offline_secs, profile)
+            .await
+    }
+
+    pub async fn leave_gateway(&self, force: bool) -> Result<(), CassisError> {
+        self.0.leave_gateway(force).await
+    }
+
+    pub fn gateway_account(&self) -> Result<Option<GatewayAccount>, CassisError> {
+        self.0.gateway_account()
+    }
+
+    pub async fn check_gateway(&self) -> Result<GatewayStatus, CassisError> {
+        self.0.check_gateway().await
+    }
+
+    pub fn gateway_link(&self, link: GatewayLink) -> Result<String, CassisError> {
+        self.0.gateway_link(link)
+    }
+
+    pub async fn create_gateway_invoice(
+        &self,
+        request: InvoiceRequest,
+    ) -> Result<InvoiceSummary, CassisError> {
+        self.0.create_gateway_invoice(request).await
     }
 
     pub fn payments(&self) -> Result<Vec<PaymentRecord>, CassisError> {
@@ -320,6 +361,11 @@ pub fn expected_hop_wait(network: String) -> Result<u64, CassisError> {
 #[frb(sync)]
 pub fn generate_mnemonic() -> String {
     cassis_plugin::generate_mnemonic()
+}
+
+#[frb(sync)]
+pub fn suggested_providers(test: bool) -> GatewayProviders {
+    cassis_plugin::suggested_providers(test)
 }
 
 #[frb(sync)]

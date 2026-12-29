@@ -14,6 +14,10 @@
 //!   for the wallet to draw ([`OrderListener`], [`OrderSession`]);
 //!   [`Cassis::serve_portal`] serves one of the wallet's own
 //!   ([`PortalListener`], [`PortalSession`]).
+//! * Being paid while the wallet is closed, through a gateway and
+//!   preimage servers: [`Cassis::register_gateway`],
+//!   [`Cassis::gateway_link`]. What they took is claimed through the
+//!   same hooks when the plugin starts.
 //! * Free functions — the checks `cassis-wasm` exposes to browsers,
 //!   from the same `cassis_core::wallet_api`.
 //!
@@ -25,9 +29,11 @@
 mod cassis;
 mod error;
 mod events;
+mod gateway;
 mod log;
 mod order;
 mod portal;
+mod provider;
 mod types;
 mod wallet;
 
@@ -86,4 +92,19 @@ pub fn generate_mnemonic() -> String {
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn is_order_uri(text: String) -> bool {
     cassis_cop::CopUri::parse_any(text.trim()).is_ok()
+}
+
+/// The gateway and the preimage server to suggest, for real or `test`
+/// money.
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn suggested_providers(test: bool) -> GatewayProviders {
+    let domain = if test {
+        "test.cassis.cash"
+    } else {
+        "cassis.cash"
+    };
+    GatewayProviders {
+        gateway: format!("gateway.{domain}"),
+        preimage_servers: vec![format!("preimage-server.{domain}")],
+    }
 }

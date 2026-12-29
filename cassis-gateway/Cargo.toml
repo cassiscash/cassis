@@ -37,5 +37,6 @@ toml_edit = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+cassis-plugin = { workspace = true }
 cassis-preimage-server = { path = "../cassis-preimage-server", default-features = false }
 ritualistic = { workspace = true }

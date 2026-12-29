@@ -36,6 +36,11 @@ use cassis_node::node::{
     create_gateway_invoice, redeem_offline_payments, revoke_delegation,
 };
 use cassis_node::{DEFAULT_SETTLE_INTERVAL, Node, NodeConfig, open_db};
+use cassis_plugin::{
+    Cassis, CassisConfig, CassisError, CassisListener, FundRequest, GatewayLink, GatewayProviders,
+    HtlcInfo, HtlcWallet, InMemoryBackend, IncomingPayment, InvoiceRequest, OutgoingStatus,
+    PaymentUpdate,
+};
 use cassis_preimage_server::admin::PreimageAdmin;
 use cassis_preimage_server::config as server_config;
 use cassis_preimage_server::{Db, PreimageServer, ServerConfig, Stats};
@@ -946,5 +951,229 @@ async fn networks_and_terms_change_while_running() {
 
     resumed.shutdown().await;
     payee.transport.close().await;
+    setup.shutdown().await;
+}
+
+/// The mock chain as a host wallet of cassis-plugin.
+struct HostHooks(Arc<MockNetwork>);
+
+fn hooked(htlc: HtlcInfo) -> Htlc {
+    Htlc {
+        payment_hash: htlc.payment_hash.parse().unwrap(),
+        amount_msat: htlc.amount_msat,
+        expiry: htlc.expiry,
+        descriptor: serde_json::from_str(&htlc.descriptor).unwrap(),
+    }
+}
+
+fn hook_error(error: NetworkError) -> CassisError {
+    CassisError::Invalid {
+        message: error.to_string(),
+    }
+}
+
+#[async_trait]
+impl HtlcWallet for HostHooks {
+    async fn receive_target(&self, _: String, _: u64, _: u64) -> Result<String, CassisError> {
+        Ok(self.0.key.to_hex())
+    }
+
+    async fn cancel_receive(&self, _: String) -> Result<(), CassisError> {
+        Ok(())
+    }
+
+    async fn verify_incoming(&self, htlc: HtlcInfo) -> Result<(), CassisError> {
+        let verified = self.0.verify_incoming_htlc(&hooked(htlc)).await;
+        verified.map_err(hook_error)
+    }
+
+    async fn claim_incoming(&self, htlc: HtlcInfo, preimage: String) -> Result<(), CassisError> {
+        let preimage = preimage.parse().unwrap();
+        let claimed = self.0.claim_incoming_htlc(&hooked(htlc), preimage).await;
+        claimed.map_err(hook_error)
+    }
+
+    async fn fund(&self, _: FundRequest) -> Result<String, CassisError> {
+        unreachable!("it only receives")
+    }
+
+    async fn check_outgoing(&self, _: HtlcInfo) -> Result<OutgoingStatus, CassisError> {
+        unreachable!("it only receives")
+    }
+
+    async fn refund_outgoing(&self, _: HtlcInfo) -> Result<(), CassisError> {
+        unreachable!("it only receives")
+    }
+}
+
+struct Received(tokio::sync::mpsc::UnboundedSender<IncomingPayment>);
+
+impl CassisListener for Received {
+    fn on_payment_update(&self, _: PaymentUpdate) {}
+
+    fn on_incoming(&self, payment: IncomingPayment) {
+        let _ = self.0.send(payment);
+    }
+}
+
+/// `peer`, as a user gives it.
+fn role_uri(role: &str, peer: &PeerAddr) -> String {
+    let mut uri = CopUri::new(&peer.id.to_string()).unwrap();
+    uri.relay = peer.relay.clone();
+    uri.to_string().replacen("cop", role, 1)
+}
+
+/// A host wallet registers through cassis-plugin, is paid while
+/// suspended, by link and by invoice, and claims both when back.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs internet access"]
+async fn plugin_is_paid_while_suspended() {
+    let setup = setup().await;
+    let network = NetworkId(NETWORK.into());
+    let backend = InMemoryBackend::new();
+    let host = Cassis::with_storage(&generate_mnemonic(), Vec::new(), backend).unwrap();
+    let (sender, mut received) = tokio::sync::mpsc::unbounded_channel();
+    host.set_listener(Arc::new(Received(sender)));
+    let hooks = HostHooks(MockNetwork::new(5, &setup.ledger));
+    host.add_wallet(NETWORK.into(), Arc::new(hooks), None)
+        .await
+        .unwrap();
+    host.start().await.unwrap();
+    assert!(host.gateway_account().unwrap().is_none());
+    assert!(host.gateway_link(GatewayLink::default()).is_err());
+
+    let gateway = role_uri("cassis-gateway", &setup.endpoints.gateway);
+    let server = &setup.endpoints.preimage_servers.servers[0];
+    let server = role_uri("cassis-preimage-server", server);
+    let register = |gateway: &str, servers: &[&str]| {
+        let providers = GatewayProviders {
+            gateway: gateway.into(),
+            preimage_servers: servers.iter().map(|server| server.to_string()).collect(),
+        };
+        host.register_gateway(providers, None, None)
+    };
+    assert!(register(&server, &[&server]).await.is_err());
+    assert!(register(&gateway, &[]).await.is_err());
+    assert!(register(&gateway, &[&server, &server]).await.is_err());
+    let first = register(&gateway, &[&server]).await.unwrap();
+    assert_eq!(first.providers.gateway, gateway);
+    assert_eq!(first.providers.preimage_servers, [server.clone()]);
+    assert_eq!(first.networks, [NETWORK]);
+    let account = register(&gateway, &[&server]).await.unwrap();
+    assert_eq!(account.portal, first.portal);
+    host.check_gateway().await.unwrap();
+
+    let link = host
+        .gateway_link(GatewayLink {
+            amount_msat: Some(21_000),
+            description: Some("Two coffees".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let request = InvoiceRequest {
+        amount_msat: 34_000,
+        networks: Vec::new(),
+        expires_in_secs: 600,
+        description: None,
+    };
+    let own = host.create_gateway_invoice(request).await.unwrap();
+    host.suspend().await;
+
+    let asker = Transport::bind_client([7; 32]).await.unwrap();
+    let from_link = ask_portal(&asker, CopUri::parse(&link).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(from_link.body.amount_msat, 21_000);
+    assert_eq!(from_link.body.description.as_deref(), Some("Two coffees"));
+    let own: Invoice = serde_json::from_str(&own.json).unwrap();
+    let mut paid = Vec::new();
+    for invoice in [&from_link, &own] {
+        let payer = &setup.payer;
+        let report = payer.pay(invoice, &network, &[], &Default::default()).await;
+        report.unwrap().into_result().unwrap();
+        paid.push(invoice.body.payment_hash.to_string());
+    }
+    assert!(received.try_recv().is_err());
+
+    host.resume().await.unwrap();
+    host.sync().await.unwrap();
+    host.sync().await.unwrap();
+    let mut claimed = Vec::new();
+    for _ in &paid {
+        let payment = received.recv().await.unwrap();
+        assert_eq!(payment.network, NETWORK);
+        claimed.push(payment.payment_hash);
+    }
+    paid.sort();
+    claimed.sort();
+    assert_eq!(claimed, paid);
+    assert_eq!(host.payments().unwrap().len(), 2);
+
+    host.leave_gateway(false).await.unwrap();
+    assert!(host.gateway_account().unwrap().is_none());
+    assert!(host.check_gateway().await.is_err());
+    let link = CopUri::parse(&link).unwrap();
+    assert!(ask_portal(&asker, link).await.is_err());
+    host.shutdown().await;
+    setup.shutdown().await;
+}
+
+/// The networks of the registration, once they are `wanted`.
+async fn wait_for_networks(host: &Cassis, wanted: &[&str]) {
+    let mut networks = Vec::new();
+    for _ in 0..100 {
+        networks = host.gateway_account().unwrap().unwrap().networks;
+        networks.sort();
+        if networks == wanted {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    panic!("registered for {networks:?}, not {wanted:?}");
+}
+
+/// A wallet not added after a restart stays registered with the gateway,
+/// also when another is added; one removed does not.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs internet access"]
+async fn plugin_registration_follows_the_wallets() {
+    let setup = setup().await;
+    let (second, third) = ("cashu::second.chain", "cashu::third.chain");
+    let config = CassisConfig {
+        data_dir: temp_dir("plugin").to_str().unwrap().into(),
+        mnemonic: generate_mnemonic(),
+        nostr_relays: Vec::new(),
+    };
+    let open = |networks: &'static [&'static str]| {
+        let host = Cassis::new(config.clone()).unwrap();
+        let ledger = setup.ledger.clone();
+        async move {
+            for network in networks {
+                let hooks = Arc::new(HostHooks(MockNetwork::new(5, &ledger)));
+                host.add_wallet(network.to_string(), hooks, None)
+                    .await
+                    .unwrap();
+            }
+            host.start().await.unwrap();
+            host
+        }
+    };
+    let host = open(&[NETWORK, "cashu::second.chain"]).await;
+    let server = &setup.endpoints.preimage_servers.servers[0];
+    let providers = GatewayProviders {
+        gateway: role_uri("cassis-gateway", &setup.endpoints.gateway),
+        preimage_servers: vec![role_uri("cassis-preimage-server", server)],
+    };
+    host.register_gateway(providers, None, None).await.unwrap();
+    wait_for_networks(&host, &[NETWORK, second]).await;
+    host.shutdown().await;
+    drop(host);
+
+    let host = open(&[NETWORK, "cashu::third.chain"]).await;
+    wait_for_networks(&host, &[NETWORK, second, third]).await;
+    host.remove_wallet(second.into()).await.unwrap();
+    wait_for_networks(&host, &[NETWORK, third]).await;
+    host.check_gateway().await.unwrap();
+    host.shutdown().await;
     setup.shutdown().await;
 }

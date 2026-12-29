@@ -6,10 +6,11 @@ use flutter_rust_bridge::frb;
 use std::collections::HashMap;
 
 pub use cassis_plugin::{
-    CassisConfig, CassisError, CassisInfo, Direction, FundRequest, HtlcInfo, IncomingPayment,
-    InvoiceRecord, InvoiceRequest, InvoiceState, InvoiceSummary, OrderMode, PaymentFailure,
-    PaymentOffer, PaymentPhase, PaymentRecord, PaymentReport, PaymentStatus, PaymentUpdate,
-    PortalAction, PortalHello, PortalMetadata, RouteChoice, RouteHop,
+    CassisConfig, CassisError, CassisInfo, Direction, FundRequest, GatewayAccount, GatewayLink,
+    GatewayProfile, GatewayProviders, GatewayStatus, HtlcInfo, IncomingPayment, InvoiceRecord,
+    InvoiceRequest, InvoiceState, InvoiceSummary, OrderMode, PaymentFailure, PaymentOffer,
+    PaymentPhase, PaymentRecord, PaymentReport, PaymentStatus, PaymentUpdate, PortalAction,
+    PortalHello, PortalMetadata, RouteChoice, RouteHop,
 };
 
 #[frb(mirror(CassisConfig))]
@@ -302,4 +303,59 @@ pub struct _FundRequest {
     /// compressed, as the network's kind uses), a Starknet or Solana
     /// address, a BOLT11 hold invoice for Lightning.
     pub target: String,
+}
+
+#[frb(mirror(GatewayProviders))]
+pub struct _GatewayProviders {
+    /// Its iroh key, its `cassis-gateway://` address, or a web address
+    /// whose page has that in a `<link rel="cassis-gateway">`.
+    pub gateway: String,
+    /// Likewise (`cassis-preimage-server`): one, or every one of a group
+    /// that must all agree to each payment.
+    pub preimage_servers: Vec<String>,
+}
+
+#[frb(mirror(GatewayProfile))]
+pub struct _GatewayProfile {
+    pub name: Option<String>,
+    /// An `https:` or `data:image/` URL.
+    pub image: Option<String>,
+    pub message: Option<String>,
+}
+
+#[frb(mirror(GatewayAccount))]
+pub struct _GatewayAccount {
+    /// Their addresses, as found when registering.
+    pub providers: GatewayProviders,
+    /// The `cop://` link payers open, for any amount (see
+    /// `Cassis::gateway_link`).
+    pub portal: String,
+    /// The user's private page at the gateway: a web address for a
+    /// browser, or a `cop://` one for `open_order`. Never to be shared.
+    pub management: Option<String>,
+    /// Where the gateway may pay the host.
+    pub networks: Vec<String>,
+    /// Unix seconds; renewed before, while running.
+    pub valid_until: u64,
+    /// How long the host may stay closed before a payment may go back.
+    pub max_offline_secs: u64,
+}
+
+#[frb(mirror(GatewayStatus))]
+pub struct _GatewayStatus {
+    /// The currencies its links may ask for (ISO 4217 codes).
+    pub fiat: Vec<String>,
+    /// What it charges, in its own words.
+    pub fees: Option<String>,
+}
+
+#[frb(mirror(GatewayLink))]
+pub struct _GatewayLink {
+    /// Excludes the fiat fields.
+    pub amount_msat: Option<u64>,
+    /// An ISO 4217 code: alone, the payer types the amount in it.
+    pub fiat: Option<String>,
+    /// In decimal (`4.50`), converted when paid. Needs `fiat`.
+    pub amount_fiat: Option<String>,
+    pub description: Option<String>,
 }

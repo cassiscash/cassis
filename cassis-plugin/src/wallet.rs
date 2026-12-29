@@ -74,7 +74,9 @@ pub trait HtlcWallet: Send + Sync {
     /// Where payers lock the HTLC of an invoice of `amount_msat` with
     /// `payment_hash`, which cannot be refunded before `expiry`: the
     /// host's claim key (the same one every time is fine), or a hold
-    /// invoice for that hash on Lightning. Same format as
+    /// invoice for that hash on Lightning. Registering with a gateway
+    /// asks for a key once, for every payment, with a zero hash and
+    /// amount. Same format as
     /// [`FundRequest::target`].
     async fn receive_target(
         &self,
@@ -94,6 +96,10 @@ pub trait HtlcWallet: Send + Sync {
     /// `payment_hash`, not refundable before `expiry`, and unspent. The
     /// plugin already checked it is addressed to the target the host
     /// gave.
+    ///
+    /// One a gateway locked while the host was closed may be past its
+    /// refund time: it comes with an `expiry` that is not in the future,
+    /// and is fine while unspent.
     async fn verify_incoming(&self, htlc: HtlcInfo) -> Result<(), CassisError>;
 
     /// Claim a verified incoming HTLC with `preimage` (hex) into the

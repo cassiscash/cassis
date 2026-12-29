@@ -36,6 +36,20 @@ checks through `cassis_core::wallet_api`.
   The plugin checks what the hooks answer: that a funded HTLC pays the
   target asked for, that a reported preimage matches the hash.
 - `CassisListener` — payments: `on_payment_update`, `on_incoming`.
+- Being paid while the wallet is closed (section 5 of `SPEC.md`):
+  `register_gateway(providers, max_offline_secs, profile)` signs up with a
+  gateway and its preimage servers, each given as a key, a
+  `cassis-gateway://` or `cassis-preimage-server://` address, or a web
+  address whose page publishes one in a `<link>` (`suggested_providers`
+  names some). `gateway_link` makes the link payers open, for an amount in
+  msat or fiat or one they pick; `check_gateway` says whether it works now
+  and the currencies it takes; `create_gateway_invoice` makes one invoice
+  paid the same way. While running, the plugin claims what the gateway took
+  through the wallet's own `verify_incoming` and `claim_incoming`, reports
+  it with `on_incoming`, and renews the registration, also when a wallet
+  is added or removed. One not added yet stays registered: `remove_wallet`
+  is what drops it.
+  `gateway_account`, `leave_gateway`.
 - Opening order portals: `open_order(uri, resume, OrderListener)` returns an
   `OrderSession`. The listener gets the page, resolved and as JSON, to draw
   (`on_page`), payment requests (`on_payment_request`, a checked invoice for
@@ -49,7 +63,7 @@ checks through `cassis_core::wallet_api`.
   `close`.
 - Free functions: `decode_invoice`, `parse_network_id`,
   `default_incoming_delta`, `expected_hop_wait`, `generate_mnemonic`,
-  `is_order_uri`, `test_nostr_relays`.
+  `is_order_uri`, `test_nostr_relays`, `suggested_providers`.
 
 Everything crosses as plain records: keys and hashes in hex, amounts in msat,
 invoices, pages and HTLC descriptors as JSON. Every error is one flat
@@ -94,4 +108,3 @@ them together.
 - Web addresses as order portals (an HTTPS page's `<link rel="cassis-order">`):
   hosts fetch the page and pass the `cop://` URI.
 - File controls on portal pages; portals reachable only over Tor.
-- Receiving offline through a gateway.
