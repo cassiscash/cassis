@@ -543,6 +543,41 @@ An issuance (3.4) in JSON:
 Both ALPNs answer `Info` (5.4.1, 5.5.1), so a wallet can check what a
 gateway or server supports before naming it in an authorization.
 
+#### 5.2.1 Addresses to share
+
+Gateways and preimage servers are given to people as URIs, each role with
+a scheme of its own, so one cannot be taken for the other:
+
+```
+cassis-gateway://<key>[?_relay=<relay>]
+cassis-preimage-server://<key>[?_relay=<relay>]
+```
+
+`<key>` is the 64 lowercase hex characters of the endpoint's key and
+`<relay>` its iroh relay URL, percent-encoded. Unknown query parameters
+are ignored.
+
+A web address (with or without a scheme, `gateway.example.com` or
+`https://example.com/gateway`) can stand for either, as it can for a
+`cop:` URI. The page publishes the URI in its HTML `<head>`:
+
+```html
+<link rel="cassis-gateway" href="cassis-gateway://<key>?_relay=<relay>">
+<link rel="cassis-preimage-server" href="cassis-preimage-server://<key>">
+```
+
+A wallet that needs one of them:
+
+- fetches the page over HTTPS only, redirects included, with limits on
+  time, size and redirects, and neither renders it nor runs its scripts;
+- takes the first `<link>` in the `<head>` whose `rel` has the role it
+  needs and whose `href` is a valid URI of that role;
+- does this once, when the payee registers, and keeps the key: the page
+  is not asked again, so changing it later moves no payee elsewhere.
+
+One page may publish both roles. Whoever controls the page when a payee
+registers picks the key it gets.
+
 ### 5.3 Preimage server groups
 
 The servers an authorization lists form a group that, to the gateway,
