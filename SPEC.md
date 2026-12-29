@@ -97,6 +97,11 @@ The defaults are the claim cost of `from` for `conditional_incoming_fee`,
 and the funding and refund costs of `to` for `upfront_always_outgoing_fee`
 and `upfront_failure_fee`.
 
+The announcement's `iroh` tag names the endpoint the router answers at,
+and its `iroh_proof` tag holds that endpoint's signature (3.2) over the
+router's node key, in hex. Payers ignore an announcement without a valid
+one: otherwise anyone could announce another router's endpoint.
+
 A PREPARE may carry `upfront_refueling_msat` (default 0): part of its
 `amount_msat` the router keeps for the payer's credits, neither
 forwarded nor a fee, so that
@@ -199,9 +204,16 @@ Times are unix seconds. Amounts are millisatoshis.
 | Invoice (gateway)    | gateway          | `cassis/invoice/gateway/v4`        |
 | Invoice (payee)      | payee            | `cassis/invoice/payee/v4`          |
 | Gateway metadata     | gateway          | `cassis/gateway-metadata/v2`       |
+| Route endpoint       | router           | `cassis/route-endpoint/v1`         |
 
 Route announcements are Nostr events and are signed as NIP-01 says;
-they are not covered here.
+they are not covered here, but for the endpoint they name, whose iroh key
+signs the router's Nostr key:
+
+```
+str     "cassis/route-endpoint/v1"
+32 raw bytes: the x-only secp256k1 key that signs the announcement
+```
 
 ### 3.3 Receive authorization
 

@@ -15,7 +15,9 @@
 //! Kept free of the node runtime so it also builds for wasm.
 
 use crate::network::NetworkId;
+use crate::offline::Signature;
 use crate::primitives::XOnlyPubKey;
+use crate::signing::SigningMessage;
 use ritualistic::{
     EventTemplate, Filter, Kind, PublishOptions, SubscriptionOptions, Tags, Timestamp,
 };
@@ -184,12 +186,14 @@ impl RouteAnnouncement {
         route_d_tag(&self.from, &self.to)
     }
 
-    fn to_event_template(&self) -> EventTemplate {
+    fn to_event_template(&self, iroh_secret: &[u8; 32]) -> EventTemplate {
         let mut iroh = vec!["iroh".to_string(), self.iroh_peer_id.clone()];
         iroh.extend(self.iroh_relay.clone());
+        let proof = Signature::sign(iroh_secret, &endpoint_proof_message(&self.node_pubkey));
         let mut tags = vec![
             vec!["d".to_string(), self.d_tag()],
             iroh,
+            vec!["iroh_proof".to_string(), lowercase_hex::encode(proof.0)],
             vec![
                 "conditional_incoming_fee".to_string(),
                 self.conditional_incoming_fee_msat.to_string(),
@@ -242,6 +246,14 @@ impl RouteAnnouncement {
         let number = |name: &str| tag(name).and_then(|tag| tag[1].parse::<u64>().ok());
         let (from, to) = tag("d")?[1].split_once("->")?;
         let iroh = tag("iroh")?;
+        let mut proof = [0; 64];
+        lowercase_hex::decode_to_slice(&tag("iroh_proof")?[1], &mut proof).ok()?;
+        Signature(proof)
+            .verify(
+                &iroh[1].parse().ok()?,
+                &endpoint_proof_message(&event.pubkey),
+            )
+            .ok()?;
         let from = NetworkId::parse(from).ok()?;
         let to = NetworkId::parse(to).ok()?;
         Some(Self {
@@ -300,6 +312,13 @@ pub fn fee_msat(base_msat: u64, ppm: u64, amount_msat: u64) -> u64 {
         .min(u64::MAX as u128) as u64
 }
 
+/// What an iroh endpoint signs to let the router `node` announce it.
+fn endpoint_proof_message(node: &XOnlyPubKey) -> Vec<u8> {
+    let mut message = SigningMessage::new("cassis/route-endpoint/v1");
+    message.raw(&node.0);
+    message.into_bytes()
+}
+
 /// The route search's cost of carrying `needed_msat` over a route
 /// expected to take `wait_secs`: its amount plus the time penalty at
 /// [`WAIT_PENALTY_MSAT_PER_SEC`].
@@ -349,17 +368,21 @@ pub async fn fetch_announcements(relays: &[String]) -> Result<Vec<RouteAnnouncem
     Ok(announcements)
 }
 
-/// Sign and publish `announcements` with the router's node key.
+/// Sign and publish `announcements` with the router's node key, proving
+/// with its iroh key that the endpoint they name is its own.
 /// Returns, per announcement, how many relays accepted it.
 pub async fn publish_announcements(
     relays: &[String],
     node_key: &ritualistic::SecretKey,
+    iroh_secret: &[u8; 32],
     announcements: &[RouteAnnouncement],
 ) -> Vec<(String, usize)> {
     let mut pool = ritualistic::Network::new();
     let mut results = Vec::with_capacity(announcements.len());
     for announcement in announcements {
-        let event = announcement.to_event_template().finalize(node_key);
+        let event = announcement
+            .to_event_template(iroh_secret)
+            .finalize(node_key);
         let mut replies = pool
             .publish_many(relays, event, PublishOptions::default())
             .await;
@@ -1025,6 +1048,7 @@ const NOUNS: [&str; 256] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::offline::endpoint_public_key;
 
     fn hop(
         node: u8,
@@ -1094,6 +1118,7 @@ mod tests {
     #[test]
     fn announcements_round_trip_through_events() {
         let key = ritualistic::SecretKey::generate();
+        let iroh = [7; 32];
         for (
             test_money,
             min_htlc_msat,
@@ -1103,6 +1128,7 @@ mod tests {
         {
             let announcement = RouteAnnouncement {
                 node_pubkey: key.pubkey(),
+                iroh_peer_id: endpoint_public_key(&iroh).to_string(),
                 iroh_relay: Some("https://relay.example".into()),
                 test_money,
                 min_htlc_msat,
@@ -1110,8 +1136,15 @@ mod tests {
                 upfront_failure_fee_msat,
                 ..hop(0, "cashu::mint.example", "liquid::testnet", 10, 20)
             };
-            let event = announcement.to_event_template().finalize(&key);
-            assert_eq!(RouteAnnouncement::from_event(&event), Some(announcement));
+            let event = announcement.to_event_template(&iroh).finalize(&key);
+            assert_eq!(
+                RouteAnnouncement::from_event(&event).as_ref(),
+                Some(&announcement)
+            );
+            // Another router cannot announce the endpoint as its own.
+            let other = ritualistic::SecretKey::generate();
+            let copied = announcement.to_event_template(&iroh).finalize(&other);
+            assert_eq!(RouteAnnouncement::from_event(&copied), None);
         }
     }
 

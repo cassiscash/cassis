@@ -335,6 +335,7 @@ impl Router {
             for (d_tag, accepted) in routing::publish_announcements(
                 &route.nostr_relays,
                 &node.keys().node,
+                &node.keys().iroh,
                 &[announcement],
             )
             .await
