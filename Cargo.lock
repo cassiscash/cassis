@@ -3172,6 +3172,7 @@ dependencies = [
  "iroh 1.0.3",
  "orangedb",
  "rustls",
+ "serde",
  "serde_json",
  "thiserror 1.0.69",
  "tokio",
@@ -3187,6 +3188,21 @@ dependencies = [
  "cassis-plugin",
  "flutter_rust_bridge",
  "tokio",
+]
+
+[[package]]
+name = "cassis-plugin-wasm"
+version = "0.0.0"
+dependencies = [
+ "cassis-plugin",
+ "console_error_panic_hook",
+ "js-sys",
+ "send_wrapper",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

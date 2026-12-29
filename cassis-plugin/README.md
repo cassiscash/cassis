@@ -12,7 +12,8 @@ Kotlin, Swift and Python through uniffi, Flutter through
 same API (`default-features = false` drops uniffi). Rust hosts may also use
 `cassis-node` and `cassis-cop` directly. Rust wallets compiled for the
 browser (`wasm32-unknown-unknown`) embed it too, with their own storage;
-wallets written in JavaScript keep `cassis-wasm`. Both share their invoice
+wallets written in JavaScript use `cassis-plugin-wasm`, or `cassis-wasm` for
+Cassis without the hooks. Both share their invoice
 checks through `cassis_core::wallet_api`.
 
 ## What it exposes

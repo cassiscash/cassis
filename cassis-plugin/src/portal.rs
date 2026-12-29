@@ -16,6 +16,11 @@ use tracing::warn;
 /// What a client opened a flow with.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct PortalHello {
     /// The client's name for the flow: whoever has it may reopen it.
     pub session: String,
@@ -32,6 +37,11 @@ pub struct PortalHello {
 /// Something the user did on a page.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct PortalAction {
     /// The `action` of the handler that ran.
     pub name: String,
@@ -45,6 +55,11 @@ pub struct PortalAction {
 /// Who the portal is, as clients show it.
 #[derive(Clone, Debug, Default)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct PortalMetadata {
     pub name: Option<String>,
     pub description: Option<String>,

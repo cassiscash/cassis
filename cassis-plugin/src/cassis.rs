@@ -35,6 +35,11 @@ const IDENTITY_FILE: &str = "node.pub";
 
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct CassisConfig {
     /// A directory of the plugin's own, created on first use: it keeps
     /// its database there (invoices, payments in flight, what it knows
@@ -53,6 +58,11 @@ pub struct CassisConfig {
 
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct CassisInfo {
     /// The routing identity (x-only, hex).
     pub node_pubkey: String,

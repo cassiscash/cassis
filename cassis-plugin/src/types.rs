@@ -11,6 +11,11 @@ use cassis_node::node::{PayFailure, PayPhase, PayReport, PayRoute};
 /// An invoice, checked (see [`crate::decode_invoice`]).
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct InvoiceSummary {
     pub payment_hash: String,
     pub amount_msat: u64,
@@ -46,6 +51,11 @@ impl InvoiceSummary {
 
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct InvoiceRequest {
     pub amount_msat: u64,
     /// Networks it can be paid on; every wallet's when empty.
@@ -57,6 +67,11 @@ pub struct InvoiceRequest {
 /// One router a route passes, from one network to the next.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct RouteHop {
     /// The router's node key (x-only, hex).
     pub router: String,
@@ -77,6 +92,11 @@ impl From<&RouteAnnouncement> for RouteHop {
 /// The best way found to pay an invoice from one network.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct RouteChoice {
     /// The invoice's network the route ends at.
     pub network: String,
@@ -103,6 +123,11 @@ impl RouteChoice {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "kind", rename_all = "camelCase")
+)]
 pub enum PaymentStatus {
     /// Funded, neither claimed nor refunded yet: the node settles it
     /// in the background and reports the end with `on_payment_update`.
@@ -117,6 +142,11 @@ pub enum PaymentStatus {
 
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub enum PaymentPhase {
     /// Hops and the payee were asked to reserve; nothing was funded.
     Prepare,
@@ -143,6 +173,11 @@ impl From<PayPhase> for PaymentPhase {
 
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct PaymentFailure {
     pub phase: PaymentPhase,
     pub message: String,
@@ -166,6 +201,11 @@ impl From<&PayFailure> for PaymentFailure {
 /// What came of `pay`.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct PaymentReport {
     pub payment_hash: String,
     pub status: PaymentStatus,
@@ -200,6 +240,11 @@ impl PaymentReport {
 /// payment's current state, not as a transition.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct PaymentUpdate {
     pub payment_hash: String,
     pub amount_msat: u64,
@@ -211,6 +256,11 @@ pub struct PaymentUpdate {
 /// An invoice of this node was paid, or a gateway was in its place.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct IncomingPayment {
     pub payment_hash: String,
     pub amount_msat: u64,
@@ -220,6 +270,11 @@ pub struct IncomingPayment {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub enum Direction {
     Incoming,
     Outgoing,
@@ -228,6 +283,11 @@ pub enum Direction {
 /// Money that moved, or is still moving, in or out.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct PaymentRecord {
     pub payment_hash: String,
     pub direction: Direction,
@@ -240,6 +300,11 @@ pub struct PaymentRecord {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub enum InvoiceState {
     Waiting,
     Settled,
@@ -249,6 +314,11 @@ pub enum InvoiceState {
 /// An invoice this node issued.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct InvoiceRecord {
     pub payment_hash: String,
     pub amount_msat: u64,
@@ -264,6 +334,11 @@ pub struct InvoiceRecord {
 /// host is closed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct GatewayProviders {
     /// Its iroh key, its `cassis-gateway://` address, or a web address
     /// whose page has that in a `<link rel="cassis-gateway">`.
@@ -276,6 +351,11 @@ pub struct GatewayProviders {
 /// How the gateway's page shows the payee.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct GatewayProfile {
     pub name: Option<String>,
     /// An `https:` or `data:image/` URL.
@@ -286,6 +366,11 @@ pub struct GatewayProfile {
 /// The registration with a gateway.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct GatewayAccount {
     /// Their addresses, as found when registering.
     pub providers: GatewayProviders,
@@ -306,6 +391,11 @@ pub struct GatewayAccount {
 /// A gateway that can take a payment now.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct GatewayStatus {
     /// The currencies its links may ask for (ISO 4217 codes).
     pub fiat: Vec<String>,
@@ -317,6 +407,11 @@ pub struct GatewayStatus {
 /// none.
 #[derive(Clone, Debug, Default)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct GatewayLink {
     /// Excludes the fiat fields.
     pub amount_msat: Option<u64>,

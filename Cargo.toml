@@ -26,6 +26,7 @@ members = [
   "cassis-wasm",
   "cassis-plugin",
   "cassis-plugin-flutter",
+  "cassis-plugin-wasm",
   "hyperb-cassis-wallet",
 ]
 resolver = "2"

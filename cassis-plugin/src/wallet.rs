@@ -16,6 +16,11 @@ use std::sync::Arc;
 /// One HTLC, as both sides see it.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct HtlcInfo {
     pub payment_hash: String,
     /// What the receiver must net. Networks with coarser units lock at
@@ -35,6 +40,11 @@ pub struct HtlcInfo {
 /// `target` with the preimage, and refundable by the host from `expiry`.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct FundRequest {
     pub payment_hash: String,
     pub amount_msat: u64,
@@ -49,6 +59,11 @@ pub struct FundRequest {
 /// What became of an HTLC the host funded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "kind", rename_all = "camelCase")
+)]
 pub enum OutgoingStatus {
     /// Neither claimed nor refunded yet.
     Pending,

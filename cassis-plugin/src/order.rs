@@ -18,6 +18,11 @@ const OFFER_INVOICE_EXPIRY_SECS: u64 = 600;
 /// The portal offers money and asks for an invoice to pay it with.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct PaymentOffer {
     pub amount_sat: u64,
     /// To show, and to put in the invoice.
@@ -27,6 +32,11 @@ pub struct PaymentOffer {
 /// How the URI that opened a flow may be used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub enum OrderMode {
     /// It may start any number of flows.
     Reusable,

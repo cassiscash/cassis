@@ -15,6 +15,8 @@ crate-type = ["lib", "cdylib", "staticlib"]
 default = ["uniffi"]
 # The UniFFI scaffolding. Rust hosts turn it off.
 uniffi = ["dep:uniffi"]
+# The records as JSON, for `cassis-plugin-wasm`.
+serde = ["dep:serde"]
 # The `uniffi-bindgen` binary, for the Kotlin, Swift and Python packages.
 bindgen = ["uniffi", "uniffi/cli"]
 
@@ -25,6 +27,7 @@ cassis-core = { workspace = true, features = ["node"] }
 cassis-node = { workspace = true }
 iroh = { workspace = true }
 orangedb = { workspace = true }
+serde = { workspace = true, optional = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
