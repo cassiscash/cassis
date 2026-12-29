@@ -14,6 +14,7 @@ members = [
   "networks/cassis-liquid",
   "networks/cassis-lnd",
   "networks/cassis-bark",
+  "networks/cassis-spark",
   "networks/cassis-spark-lightning",
   "networks/cassis-licash",
   "cassis-networks",
@@ -150,6 +151,7 @@ cassis-liquid = { path = "networks/cassis-liquid" }
 cassis-lnd = { path = "networks/cassis-lnd" }
 hyperb-cassis-wallet = { path = "hyperb-cassis-wallet" }
 cassis-bark = { path = "networks/cassis-bark" }
+cassis-spark = { path = "networks/cassis-spark" }
 cassis-spark-lightning = { path = "networks/cassis-spark-lightning" }
 cassis-licash = { path = "networks/cassis-licash" }
 

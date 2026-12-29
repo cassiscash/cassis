@@ -123,6 +123,12 @@ pub enum StoredDescriptor {
         vtxos: Vec<String>,
         target: StoredPubKey,
     },
+    #[appended]
+    Spark {
+        target: String,
+        expiry_secs: u64,
+        transfer_id: Option<String>,
+    },
 }
 
 /// A [`LicashAddress`]: its three compressed keys, as serde and orangedb
@@ -237,6 +243,11 @@ pub enum StoredInvoiceTarget<L = String> {
     Bark {
         network: String,
         target: StoredPubKey,
+    },
+    #[appended]
+    Spark {
+        network: String,
+        target: String,
     },
 }
 
@@ -406,6 +417,10 @@ impl<L: StoredLightning> From<&InvoiceTarget<L>> for StoredInvoiceTarget<L::Stor
                 network: network.0.clone(),
                 target: target.into(),
             },
+            InvoiceTarget::Spark { network, target } => Self::Spark {
+                network: network.0.clone(),
+                target: target.clone(),
+            },
         }
     }
 }
@@ -463,6 +478,10 @@ impl<L: StoredLightning> TryFrom<&StoredInvoiceTarget<L::Stored>> for InvoiceTar
                 network: NetworkId(network.clone()),
                 target: target.try_into()?,
             },
+            StoredInvoiceTarget::Spark { network, target } => Self::Spark {
+                network: NetworkId(network.clone()),
+                target: target.clone(),
+            },
         })
     }
 }
@@ -481,7 +500,8 @@ impl<L> StoredInvoiceTarget<L> {
             | Self::StarknetWbtc { network, .. }
             | Self::SolanaWbtc { network, .. }
             | Self::Licash { network, .. }
-            | Self::Bark { network, .. } => network,
+            | Self::Bark { network, .. }
+            | Self::Spark { network, .. } => network,
         }
     }
 }
@@ -603,6 +623,15 @@ impl From<&HtlcDescriptor> for StoredDescriptor {
             HtlcDescriptor::Bark { vtxos, target } => Self::Bark {
                 vtxos,
                 target: (&target).into(),
+            },
+            HtlcDescriptor::Spark {
+                target,
+                expiry_secs,
+                transfer_id,
+            } => Self::Spark {
+                target: target.clone(),
+                expiry_secs,
+                transfer_id: transfer_id.clone(),
             },
         }
     }
@@ -727,6 +756,15 @@ impl TryFrom<&StoredDescriptor> for HtlcDescriptor {
             StoredDescriptor::Bark { vtxos, target } => Self::Bark {
                 vtxos,
                 target: (&target).try_into()?,
+            },
+            StoredDescriptor::Spark {
+                target,
+                expiry_secs,
+                transfer_id,
+            } => Self::Spark {
+                target,
+                expiry_secs,
+                transfer_id,
             },
         })
     }

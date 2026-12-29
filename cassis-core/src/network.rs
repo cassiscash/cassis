@@ -36,6 +36,7 @@ use std::time::Duration;
 /// * `citrea`, `citrea::testnet` — cBTC on Citrea (its testnet4 chain)
 /// * `starknet-wbtc`, `starknet-wbtc::sepolia` — WBTC on Starknet
 /// * `solana-wbtc` — WBTC on Solana
+/// * `spark`, `spark::regtest` — Spark
 /// * `lightning`, or `lightning::signet`, `lightning::mutinynet`,
 ///   `lightning::regtest` — Lightning on a test chain
 /// * `licash::<host[:port]>` — a licash hub, addressed like a cashu mint
@@ -107,6 +108,7 @@ impl NetworkId {
             "starknet-wbtc" => &["sepolia"],
             "solana-wbtc" => &[],
             "bitcoin" => &["mutinynet", "regtest"],
+            "spark" => &["regtest"],
             "lightning" => &["signet", "mutinynet", "regtest"],
             other => return Err(format!("unsupported network kind '{other}'")),
         };
@@ -404,6 +406,10 @@ pub enum InvoiceTarget<L = String> {
         network: NetworkId,
         target: PubKey,
     },
+    Spark {
+        network: NetworkId,
+        target: String,
+    },
 }
 
 /// What an [`InvoiceTarget::Lightning`] carries.
@@ -511,6 +517,10 @@ impl<L: LightningTarget> InvoiceTarget<L> {
                 target: full()?,
                 network,
             },
+            "spark" => Self::Spark {
+                target: target.to_string(),
+                network,
+            },
             "lightning" => Self::Lightning {
                 invoice: L::from_invoice(&network, target.to_string())?,
                 network,
@@ -533,6 +543,7 @@ impl<L: LightningTarget> InvoiceTarget<L> {
             Self::StarknetWbtc { target, .. } => target.to_string(),
             Self::SolanaWbtc { target, .. } => target.to_string(),
             Self::Licash { target, .. } => target.to_string(),
+            Self::Spark { target, .. } => target.clone(),
             Self::Lightning { invoice, .. } => invoice.invoice().to_string(),
         }
     }
@@ -552,6 +563,7 @@ impl<L> InvoiceTarget<L> {
             | Self::SolanaWbtc { network, .. }
             | Self::Licash { network, .. }
             | Self::Bark { network, .. }
+            | Self::Spark { network, .. }
             | Self::Lightning { network, .. } => network,
         }
     }
@@ -575,6 +587,7 @@ impl<L> InvoiceTarget<L> {
             Self::SolanaWbtc { network, target } => InvoiceTarget::SolanaWbtc { network, target },
             Self::Licash { network, target } => InvoiceTarget::Licash { network, target },
             Self::Bark { network, target } => InvoiceTarget::Bark { network, target },
+            Self::Spark { network, target } => InvoiceTarget::Spark { network, target },
             Self::Lightning { network, invoice } => lightning(network, invoice)?,
         })
     }
@@ -749,6 +762,13 @@ pub enum HtlcDescriptor {
     /// HTLC VTXOs at a bark server (see `cassis-bark`), each in hex with the
     /// transactions leading to it. Refund opens after a bitcoin height.
     Bark { vtxos: Vec<String>, target: PubKey },
+    /// A Spark HTLC transfer (see `cassis-spark`), locked to a Spark
+    /// address. Not implemented yet.
+    Spark {
+        target: String,
+        expiry_secs: u64,
+        transfer_id: Option<String>,
+    },
 }
 
 impl HtlcDescriptor {
@@ -775,6 +795,9 @@ impl HtlcDescriptor {
                 target == claim
             }
             (Self::Licash { target, .. }, InvoiceTarget::Licash { target: claim, .. }) => {
+                target == claim
+            }
+            (Self::Spark { target, .. }, InvoiceTarget::Spark { target: claim, .. }) => {
                 target == claim
             }
             (Self::Lightning { target }, InvoiceTarget::Lightning { invoice, .. }) => {
@@ -1175,6 +1198,8 @@ mod tests {
             "bark",
             "bark::signet",
             "bark::127.0.0.1:3535",
+            "spark",
+            "spark::regtest",
             "bitcoin",
             "bitcoin::mutinynet",
             "bitcoin::regtest",
@@ -1207,6 +1232,7 @@ mod tests {
             "arkade::https://operator.example.com",
             "bark::",
             "bark::https://ark.example.com",
+            "spark::foo",
             "bitcoin::testnet",
             "lightning::testnet",
             "citrea::sepolia",

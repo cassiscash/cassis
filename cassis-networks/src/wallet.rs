@@ -40,6 +40,8 @@ pub enum Wallet {
     Rootstock(Arc<cassis_rootstock::RootstockAdapter>),
     #[cfg(feature = "solana-wbtc")]
     SolanaWbtc(Arc<cassis_solana_wbtc::SolanaWbtcAdapter>),
+    #[cfg(feature = "spark")]
+    Spark(Arc<cassis_spark::SparkAdapter>),
     #[cfg(feature = "spark-lightning")]
     SparkLightning(Arc<cassis_spark_lightning::SparkLightningAdapter>),
     #[cfg(feature = "starknet-wbtc")]
@@ -250,6 +252,8 @@ impl Wallet {
                 ),
                 ..Can::default()
             },
+            #[cfg(feature = "spark")]
+            Wallet::Spark(_) => Can::default(),
             #[cfg(feature = "spark-lightning")]
             Wallet::SparkLightning(_) => Can {
                 send: Some("Spark or bitcoin address"),
@@ -334,6 +338,8 @@ impl Wallet {
             Wallet::Citrea(ref w) => spendable(w.balance_msat().await?),
             #[cfg(feature = "solana-wbtc")]
             Wallet::SolanaWbtc(ref w) => spendable(w.balance_msat().await?),
+            #[cfg(feature = "spark")]
+            Wallet::Spark(_) => Vec::new(),
             #[cfg(feature = "spark-lightning")]
             Wallet::SparkLightning(ref w) => {
                 spendable(w.balance_sats().await.map_err(|e| e.to_string())? * MSAT_PER_SAT)
@@ -389,6 +395,8 @@ impl Wallet {
             Wallet::Citrea(ref w) => vec![address("Citrea", w.address().to_string())],
             #[cfg(feature = "solana-wbtc")]
             Wallet::SolanaWbtc(ref w) => vec![address("Solana", w.address().to_string())],
+            #[cfg(feature = "spark")]
+            Wallet::Spark(_) => Vec::new(),
             #[cfg(feature = "spark-lightning")]
             Wallet::SparkLightning(ref w) => {
                 let (spark, bitcoin) = w.addresses().await.map_err(|e| e.to_string())?;

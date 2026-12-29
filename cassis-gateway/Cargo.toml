@@ -3,7 +3,7 @@ name = "cassis-gateway"
 edition.workspace = true
 
 [features]
-default = ["arkade", "bark", "bitcoin", "cashu", "fedimint", "liquid", "rootstock", "citrea", "solana-wbtc", "starknet-wbtc"]
+default = ["arkade", "bark", "bitcoin", "cashu", "fedimint", "liquid", "rootstock", "citrea", "solana-wbtc", "spark", "starknet-wbtc"]
 arkade = ["cassis-networks/arkade", "hyperb-cassis-wallet/arkade"]
 bark = ["cassis-networks/bark", "hyperb-cassis-wallet/bark"]
 bitcoin = ["cassis-networks/bitcoin", "hyperb-cassis-wallet/bitcoin"]
@@ -13,6 +13,7 @@ liquid = ["cassis-networks/liquid", "hyperb-cassis-wallet/liquid"]
 rootstock = ["cassis-networks/rootstock", "hyperb-cassis-wallet/rootstock"]
 citrea = ["cassis-networks/citrea", "hyperb-cassis-wallet/citrea"]
 solana-wbtc = ["cassis-networks/solana-wbtc", "hyperb-cassis-wallet/solana-wbtc"]
+spark = ["cassis-networks/spark", "hyperb-cassis-wallet/spark"]
 starknet-wbtc = ["cassis-networks/starknet-wbtc", "hyperb-cassis-wallet/starknet-wbtc"]
 
 [dependencies]

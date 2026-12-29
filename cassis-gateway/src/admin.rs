@@ -35,7 +35,7 @@ const LISTED: usize = 100;
 /// The kinds of network a gateway is on (see
 /// [`hyperb_cassis_wallet::config::KINDS`]): those a payee can be paid on
 /// while offline.
-pub const KINDS: [&str; 10] = [
+pub const KINDS: [&str; 11] = [
     "arkade",
     "bark",
     "cashu",
@@ -44,6 +44,7 @@ pub const KINDS: [&str; 10] = [
     "bitcoin",
     "rootstock",
     "citrea",
+    "spark",
     "starknet-wbtc",
     "solana-wbtc",
 ];

@@ -3133,6 +3133,7 @@ dependencies = [
  "cassis-lnd",
  "cassis-rootstock",
  "cassis-solana-wbtc",
+ "cassis-spark",
  "cassis-spark-lightning",
  "cassis-starknet-wbtc",
  "tracing",
@@ -3265,6 +3266,10 @@ dependencies = [
  "tokio",
  "tracing",
 ]
+
+[[package]]
+name = "cassis-spark"
+version = "0.0.0"
 
 [[package]]
 name = "cassis-spark-lightning"

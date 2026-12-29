@@ -18,9 +18,10 @@ liquid = ["cassis-networks/liquid"]
 rootstock = ["cassis-networks/rootstock"]
 citrea = ["cassis-networks/citrea"]
 solana-wbtc = ["cassis-networks/solana-wbtc"]
+spark = ["cassis-networks/spark"]
 spark-lightning = ["cassis-networks/spark-lightning"]
 starknet-wbtc = ["cassis-networks/starknet-wbtc"]
-all = ["arkade", "bark", "bitcoin", "cashu", "fedimint", "licash", "lightning", "liquid", "rootstock", "citrea", "solana-wbtc", "spark-lightning", "starknet-wbtc"]
+all = ["arkade", "bark", "bitcoin", "cashu", "fedimint", "licash", "lightning", "liquid", "rootstock", "citrea", "solana-wbtc", "spark", "spark-lightning", "starknet-wbtc"]
 
 [dependencies]
 cassis-core = { workspace = true }

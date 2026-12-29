@@ -32,6 +32,8 @@ pub use cassis_lnd as lnd;
 pub use cassis_rootstock as rootstock;
 #[cfg(feature = "solana-wbtc")]
 pub use cassis_solana_wbtc as solana_wbtc;
+#[cfg(feature = "spark")]
+pub use cassis_spark as spark;
 #[cfg(feature = "spark-lightning")]
 pub use cassis_spark_lightning as spark_lightning;
 #[cfg(feature = "starknet-wbtc")]
@@ -108,6 +110,7 @@ pub fn built(kind: &str) -> bool {
         "lnd" => cfg!(feature = "lightning"),
         "rootstock" => cfg!(feature = "rootstock"),
         "solana-wbtc" => cfg!(feature = "solana-wbtc"),
+        "spark" => cfg!(feature = "spark"),
         "spark-lightning" => cfg!(feature = "spark-lightning"),
         "starknet-wbtc" => cfg!(feature = "starknet-wbtc"),
         _ => false,
@@ -219,6 +222,8 @@ pub async fn open_wallet(
             cassis_licash::LicashAdapter::open(network.clone(), mnemonic, dir, span).await?,
             Wallet::Licash,
         ),
+        #[cfg(feature = "spark")]
+        "spark" => return Err("spark is not implemented yet".into()),
         #[cfg(any(feature = "lightning", feature = "spark-lightning"))]
         "lightning" => open_lightning(network, settings, span).await?,
         kind => return Err(format!("this build has no '{kind}' support")),

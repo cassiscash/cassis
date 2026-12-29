@@ -328,13 +328,14 @@ pub fn remove(networks: &mut Table, id: &NetworkId) -> Result<(), String> {
 pub type Kind = (&'static str, &'static str);
 
 /// Every kind of network.
-pub const KINDS: [Kind; 13] = [
+pub const KINDS: [Kind; 14] = [
     ("arkade", "Arkade"),
     ("bark", "Bark"),
     ("cashu", "Cashu"),
     ("licash", "Licash"),
     ("liquid", "Liquid"),
     ("lnd", "Lightning (LND)"),
+    ("spark", "Spark"),
     ("spark-lightning", "Lightning (spark-lightning)"),
     ("fedimint", "Fedimint"),
     ("bitcoin", "Bitcoin"),
@@ -354,7 +355,7 @@ pub fn chains(kind: &str) -> &'static [&'static str] {
         "starknet-wbtc" => &["mainnet", "sepolia"],
         "solana-wbtc" => &["mainnet"],
         "lnd" => &["mainnet", "signet", "mutinynet", "regtest"],
-        "spark-lightning" => &["mainnet", "regtest"],
+        "spark" | "spark-lightning" => &["mainnet", "regtest"],
         _ => &[],
     }
 }

@@ -221,6 +221,7 @@ section lists, with these rules:
 | `0x03` | 32 bytes: Ed25519 key (a Solana address)               | WBTC on Solana                   |
 | `0x04` | 32 bytes: big-endian Starknet account address          | WBTC on Starknet                 |
 | `0x05` | 99 bytes: licash address (three compressed keys)       | Licash                           |
+| `0x06` | `str`: a Spark address                                 | Spark                            |
 
 Every message starts with its **domain**, written as a `str`. The
 domain names the statement and its version, so a signature over one
@@ -418,6 +419,7 @@ verify it.
 - Cashu
 - Fedimint
 - Licash (hash locks at a hub)
+- Spark (not yet specified)
 - Lightning (hold invoices)
 
 ## 5. Receiving offline

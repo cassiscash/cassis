@@ -21,6 +21,7 @@
     feature = "rootstock",
     feature = "citrea",
     feature = "solana-wbtc",
+    feature = "spark",
     feature = "spark-lightning",
     feature = "starknet-wbtc"
 )))]
