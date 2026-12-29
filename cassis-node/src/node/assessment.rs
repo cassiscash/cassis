@@ -1,21 +1,17 @@
-//! What a payer makes of a router from its [`RouterAssessment`]: whether
-//! to believe the upfront credits it reports, when to blacklist it, and
-//! how many upfront fees' worth of credits to buy from it at once.
+//! What a payer makes of a router: the upfront credits it holds there
+//! ([`UpfrontLedger`]), whether to believe those the router reports, when
+//! to blacklist it, and how many credits to buy at once.
 //!
-//! **Credits.** The payer expects what it bought, less one upfront fee
-//! per hop the router EXECUTEd and may have funded an outgoing HTLC for
-//! (see [`FailReason::keeps_upfront_fee`](cassis_core::protocol::FailReason::keeps_upfront_fee)),
-//! plus the failure fee of every hop that settled
-//! ([`UpfrontTerms::failure_fee_msat`](cassis_core::protocol::UpfrontTerms::failure_fee_msat))
-//! and the upfront refueling it was paid
-//! ([`Prepare::upfront_refueling_msat`](cassis_core::protocol::Prepare::upfront_refueling_msat)).
-//! The router gives that back once it learns the preimage: the payer
-//! takes any of it the credits reported show, and expects all of it
-//! [`REFUND_GRACE_SECS`] after the payment succeeded. A router reporting other credits within
-//! one upfront fee of that (a DISCARD or an EXECUTE answer lost on the
-//! way, say) is taken at its word, and the tweak recorded; further off,
-//! or tweaked again within [`TWEAK_MIN_ATTEMPTS`] executed attempts, it
-//! is blacklisted.
+//! **Credits.** Every purchase and EXECUTE is journaled as pending before
+//! the router hears of it. PREPARE names the pending ones and the router
+//! answers what each changed ([`UpfrontTerms`]), so a lost answer or
+//! another payment in flight explains itself. The credits reported may be
+//! more than that adds up to, but not less than what the payer knows of
+//! each entry allows: a hop that funded nothing charges nothing, and one
+//! that settled gives its refunds back within [`REFUND_GRACE_SECS`].
+//! A shortfall within one upfront fee is a tweak: the router is taken at
+//! its word. A larger one, or a second tweak within
+//! [`TWEAK_MIN_ATTEMPTS`] executed attempts, blacklists the router.
 //!
 //! **Demerits.** Every failure and tweak counts against the router, by
 //! how much it says about it ([`PREPARE_FAILURE_DEMERITS`],
@@ -28,17 +24,19 @@
 //!
 //! **Prepayment.** Credits are bought at
 //! `max(multiple * the highest upfront fee of the route up to the
-//! router, MIN_UPFRONT_PAYMENT_MSAT)`. The multiple is
-//! [`BASE_PREPAYMENT_MULTIPLE`], doubled for a trusted router and doubled
-//! again for one that is also busy (see
-//! [`RouterAssessment::prepayment_multiple`]). Trust weighs the
-//! decayed successes against all the demerits, blacklistings included
-//! ([`BLACKLISTING_DEMERITS`]).
+//! router, MIN_UPFRONT_PAYMENT_MSAT)`, with a multiple that grows with
+//! trust (see [`RouterAssessment::prepayment_multiple`]). Trust weighs
+//! the router's successes, failures, tweaks and blacklistings, decayed
+//! by age. Payments top the credits up as they run low (see
+//! [`refueling_msat`]).
 
 use crate::db::{
-    BalanceTweak, Blacklisting, OwedRefund, RoutedPayment, RouterAssessment, RouterKey,
-    UpfrontAccount, UpfrontPaymentRecord,
+    BalanceTweak, Blacklisting, RoutedPayment, RouterAssessment, RouterKey, UpfrontEntry,
+    UpfrontEvent, UpfrontLedger, UpfrontLedgerKey, UpfrontPaymentRecord,
 };
+use cassis_core::protocol::{MAX_UPFRONT_PENDING, UpfrontPending, UpfrontTerms};
+use cassis_core::routing::held_fee_msat;
+use cassis_core::{Bytes32, OperationId};
 
 /// Events kept per list.
 pub const HISTORY: usize = 20;
@@ -50,7 +48,11 @@ pub const BLACKLIST_SECS: u64 = 24 * 60 * 60;
 /// Least credits bought at once: 20 sat.
 pub const MIN_UPFRONT_PAYMENT_MSAT: u64 = 20_000;
 /// Upfront fees' worth of credits bought from a router not yet trusted.
-pub const BASE_PREPAYMENT_MULTIPLE: u64 = 5;
+pub const BASE_PREPAYMENT_MULTIPLE: u64 = 2;
+const TRUSTED_PREPAYMENT_MULTIPLE: u64 = 10;
+const BUSY_PREPAYMENT_MULTIPLE: u64 = 20;
+/// Most of a payment to add for refueling a router, as a fraction of it.
+const MAX_REFUELING_FRACTION: u64 = 100;
 /// How long after a payment succeeded a router may take to give the
 /// refund part of its upfront fee back: it learns the preimage from
 /// the payer right away, else once the next hop claims.
@@ -82,7 +84,7 @@ const BUSY_SECS: u64 = 24 * 60 * 60;
 pub enum Reconciled {
     /// As expected, or the first time the router is asked.
     Agreed,
-    /// Within one upfront fee: the router's figure is taken.
+    /// Short within one upfront fee: the router's figure is taken.
     Followed,
     /// The router is blacklisted, for this reason.
     Blacklisted(String),
@@ -96,8 +98,6 @@ impl RouterAssessment {
             prepare_failures: Vec::new(),
             execute_failures: Vec::new(),
             upfront_payments: Vec::new(),
-            accounts: Vec::new(),
-            owed_refunds: Vec::new(),
             balance_tweaks: Vec::new(),
             blacklisted_until: None,
             blacklistings: Vec::new(),
@@ -109,72 +109,48 @@ impl RouterAssessment {
         self.blacklisted_until.is_some_and(|until| until > now)
     }
 
-    /// The credits `payer` expects to hold, unless it never asked.
-    pub fn expected_credits(&self, payer: &[u8; 32]) -> Option<u64> {
-        self.accounts
-            .iter()
-            .find(|account| account.payer == *payer)
-            .map(|account| account.expected_msat)
-    }
-
-    fn set_expected_credits(&mut self, payer: &[u8; 32], expected_msat: u64) {
-        match self.accounts.iter_mut().find(|a| a.payer == *payer) {
-            Some(account) => account.expected_msat = expected_msat,
-            None => self.accounts.push(UpfrontAccount {
-                payer: *payer,
-                expected_msat,
-            }),
-        }
-    }
-
-    /// Compare the credits the router `reported` holding for `payer`
-    /// with those expected, for a hop charging `upfront_fee_msat`.
+    /// Compare the credits `terms` reports with those `ledger` allows,
+    /// and bring the ledger up to them.
     pub fn reconcile(
         &mut self,
-        payer: &[u8; 32],
-        reported: u64,
-        upfront_fee_msat: u64,
+        ledger: &mut UpfrontLedger,
+        terms: &UpfrontTerms,
         now: u64,
     ) -> Reconciled {
-        let Some(expected) = self.expected_credits(payer) else {
-            self.owed_refunds.retain(|owed| owed.payer != *payer);
-            self.set_expected_credits(payer, reported);
-            return Reconciled::Agreed;
-        };
-        let expected = expected.saturating_add(self.given_back(payer, reported, expected, now));
-        self.set_expected_credits(payer, expected);
-        if reported == expected {
+        let least = ledger.reconcile(terms, now);
+        let reported = terms.credits_msat;
+        if reported >= least {
             return Reconciled::Agreed;
         }
-        if reported.abs_diff(expected) > upfront_fee_msat {
+        if least - reported > terms.fee_msat() {
             return self.blacklist(
-                format!("reported {reported} msat of credits, {expected} msat expected"),
+                format!("reported {reported} msat of credits, at least {least} msat expected"),
                 now,
             );
         }
+        let payer = ledger.payer.0;
         let previous = self
             .balance_tweaks
             .iter()
             .rev()
-            .find(|tweak| tweak.payer == *payer)
+            .find(|tweak| tweak.payer == payer)
             .map(|tweak| tweak.executed_attempts);
         push(
             &mut self.balance_tweaks,
             BalanceTweak {
-                payer: *payer,
-                expected_msat: expected,
+                payer,
+                expected_msat: least,
                 reported_msat: reported,
                 executed_attempts: self.executed_attempts,
                 at: now,
             },
         );
-        self.set_expected_credits(payer, reported);
         match previous {
             Some(previous) if self.executed_attempts - previous < TWEAK_MIN_ATTEMPTS => self
                 .blacklist(
                     format!(
-                        "credits off twice within {TWEAK_MIN_ATTEMPTS} executed attempts: \
-                         {reported} msat reported, {expected} msat expected"
+                        "credits short twice within {TWEAK_MIN_ATTEMPTS} executed attempts: \
+                         {reported} msat reported, at least {least} msat expected"
                     ),
                     now,
                 ),
@@ -212,48 +188,6 @@ impl RouterAssessment {
         Some(reason)
     }
 
-    /// How much of the refunds owed to `payer` to count as given back,
-    /// for credits `reported` against `expected`: what they show, but
-    /// at least those past [`REFUND_GRACE_SECS`]. Those counted are no
-    /// longer owed, the oldest first.
-    fn given_back(&mut self, payer: &[u8; 32], reported: u64, expected: u64, now: u64) -> u64 {
-        let owed = |due: bool| -> u64 {
-            self.owed_refunds
-                .iter()
-                .filter(|owed| owed.payer == *payer)
-                .filter(|owed| !due || owed.at.saturating_add(REFUND_GRACE_SECS) <= now)
-                .map(|owed| owed.amount_msat)
-                .fold(0, u64::saturating_add)
-        };
-        let given = reported
-            .saturating_sub(expected)
-            .clamp(owed(true), owed(false));
-        let mut left = given;
-        self.owed_refunds.retain_mut(|owed| {
-            if owed.payer != *payer || left == 0 {
-                return true;
-            }
-            let taken = owed.amount_msat.min(left);
-            left -= taken;
-            owed.amount_msat -= taken;
-            owed.amount_msat > 0
-        });
-        given
-    }
-
-    /// A hop through the router for `payer` settled: it owes the credits
-    /// `credited_msat` back, the failure fee of its upfront fees and
-    /// the upfront refueling it was paid.
-    pub fn settled(&mut self, payer: &[u8; 32], credited_msat: u64, now: u64) {
-        if credited_msat > 0 {
-            self.owed_refunds.push(OwedRefund {
-                payer: *payer,
-                amount_msat: credited_msat,
-                at: now,
-            });
-        }
-    }
-
     /// Leave the router out of routes, for longer the more often it was.
     pub fn blacklist(&mut self, reason: String, now: u64) -> Reconciled {
         let earlier = self.blacklistings.len().min(5) as u32;
@@ -270,20 +204,13 @@ impl RouterAssessment {
         Reconciled::Blacklisted(reason)
     }
 
-    /// `payer` bought `amount_msat` of credits.
-    pub fn bought(&mut self, payer: &[u8; 32], record: UpfrontPaymentRecord) {
-        let expected = self.expected_credits(payer).unwrap_or(0);
-        self.set_expected_credits(payer, expected.saturating_add(record.amount_msat));
+    pub fn bought(&mut self, record: UpfrontPaymentRecord) {
         push(&mut self.upfront_payments, record);
     }
 
-    /// The router EXECUTEd a hop for `payer`, charging `upfront_fee_msat`.
-    pub fn executed(&mut self, payer: &[u8; 32], upfront_fee_msat: u64) {
+    /// The router answered an EXECUTE with its outcome.
+    pub fn executed(&mut self) {
         self.executed_attempts += 1;
-        if upfront_fee_msat > 0 {
-            let expected = self.expected_credits(payer).unwrap_or(0);
-            self.set_expected_credits(payer, expected.saturating_sub(upfront_fee_msat));
-        }
     }
 
     pub fn succeeded(&mut self, payment: RoutedPayment) {
@@ -305,7 +232,7 @@ impl RouterAssessment {
     }
 
     /// Upfront fees' worth of credits to buy at once:
-    /// [`BASE_PREPAYMENT_MULTIPLE`] (5), 10 for a trusted router, 20 for
+    /// [`BASE_PREPAYMENT_MULTIPLE`] (2), 10 for a trusted router, 20 for
     /// a trusted one whose last [`HISTORY`] successes all came within
     /// a day.
     ///
@@ -331,11 +258,203 @@ impl RouterAssessment {
                 .first()
                 .is_some_and(|oldest| now.saturating_sub(oldest.at) <= BUSY_SECS);
         match (trusted, busy) {
-            (true, true) => 4 * BASE_PREPAYMENT_MULTIPLE,
-            (true, false) => 2 * BASE_PREPAYMENT_MULTIPLE,
+            (true, true) => BUSY_PREPAYMENT_MULTIPLE,
+            (true, false) => TRUSTED_PREPAYMENT_MULTIPLE,
             (false, _) => BASE_PREPAYMENT_MULTIPLE,
         }
     }
+}
+
+impl UpfrontEntry {
+    /// The least this may have changed the credits by, whatever the
+    /// router says.
+    fn least(&self, now: u64) -> i128 {
+        let due = self.due_at.filter(|due| *due <= now);
+        match self.event {
+            UpfrontEvent::Purchase { amount_msat } => match due {
+                Some(_) => amount_msat as i128,
+                None => 0,
+            },
+            UpfrontEvent::Hop { .. } if self.unfunded => 0,
+            UpfrontEvent::Hop {
+                always_outgoing_fee_msat,
+                failure_fee_msat,
+                hold_fee_msat,
+                refueling_msat,
+                ..
+            } => match due {
+                Some(due) => {
+                    let window = self.until.saturating_sub(self.at);
+                    let held = held_fee_msat(hold_fee_msat, window, due.saturating_sub(self.at));
+                    refueling_msat as i128 - always_outgoing_fee_msat as i128 - held as i128
+                }
+                None => {
+                    -(always_outgoing_fee_msat as i128
+                        + failure_fee_msat as i128
+                        + hold_fee_msat as i128)
+                }
+            },
+        }
+    }
+
+    /// What `terms` says this changed the credits by, and whether that is
+    /// final; `None` if the router does not know of it.
+    fn reported(&self, terms: &UpfrontTerms) -> Option<(i128, bool)> {
+        match self.event {
+            UpfrontEvent::Purchase { amount_msat } => terms
+                .credited
+                .contains(&Bytes32(self.payment_hash))
+                .then_some((amount_msat as i128, true)),
+            UpfrontEvent::Hop { operation_id, .. } => terms
+                .charges
+                .iter()
+                .find(|charge| charge.operation_id.0 == operation_id)
+                .map(|charge| {
+                    (
+                        charge.given_back_msat as i128 - charge.charged_msat as i128,
+                        charge.closed,
+                    )
+                }),
+        }
+    }
+}
+
+impl UpfrontLedger {
+    /// The ledger of `payer` with a router reporting `credits_msat` the
+    /// first time it is asked.
+    pub fn new(payer: [u8; 32], credits_msat: u64) -> Self {
+        Self {
+            payer: UpfrontLedgerKey(payer),
+            balance_msat: credits_msat,
+            pending: Vec::new(),
+            revision: 0,
+        }
+    }
+
+    /// The entries to ask the router about.
+    pub fn pending_ids(&self) -> UpfrontPending {
+        let mut ids = UpfrontPending::default();
+        for entry in &self.pending {
+            match entry.event {
+                UpfrontEvent::Purchase { .. } => ids.payments.push(Bytes32(entry.payment_hash)),
+                UpfrontEvent::Hop { operation_id, .. } => {
+                    ids.operations.push(OperationId(operation_id))
+                }
+            }
+        }
+        ids
+    }
+
+    /// The credits held at least, as far as this wallet knows.
+    pub fn least_credits(&self, now: u64) -> u64 {
+        clamp(
+            self.pending
+                .iter()
+                .fold(self.balance_msat as i128, |sum, entry| {
+                    sum + entry.least(now)
+                }),
+        )
+    }
+
+    /// Take the credits `terms` reports, dropping the entries it closes,
+    /// and return the least they should have been.
+    fn reconcile(&mut self, terms: &UpfrontTerms, now: u64) -> u64 {
+        let mut least = self.balance_msat as i128;
+        let mut left = 0;
+        self.pending.retain(|entry| {
+            let reported = entry.reported(terms);
+            let change = reported.map_or(0, |(change, _)| change);
+            let allowed = entry.least(now);
+            least += change.max(allowed);
+            let over = match reported {
+                Some((_, closed)) => closed,
+                None => now >= entry.until.saturating_add(REFUND_GRACE_SECS),
+            };
+            // One found short is settled by taking the router's word.
+            if over || change < allowed {
+                return false;
+            }
+            left += change;
+            true
+        });
+        self.balance_msat = clamp(terms.credits_msat as i128 - left);
+        self.revision += 1;
+        clamp(least)
+    }
+
+    /// Journal `entry`, forgetting the oldest beyond what a router is
+    /// asked about.
+    pub fn add(&mut self, entry: UpfrontEntry) {
+        self.pending.push(entry);
+        if self.pending.len() > MAX_UPFRONT_PENDING {
+            self.pending.remove(0);
+        }
+        self.revision += 1;
+    }
+
+    /// The payment under `payment_hash` succeeded: the router must show
+    /// it by `due_at`. Entries of earlier attempts, over by now, are left.
+    /// Whether there was any.
+    pub fn succeeded(&mut self, payment_hash: &[u8; 32], due_at: u64, now: u64) -> bool {
+        self.change(|entry| {
+            let matches = entry.payment_hash == *payment_hash && entry.until > now;
+            if matches {
+                entry.due_at = Some(due_at);
+            }
+            matches
+        })
+    }
+
+    /// The hop `operation_id` funded nothing.
+    pub fn unfunded(&mut self, operation_id: &OperationId) -> bool {
+        self.change(|entry| {
+            let matches = matches!(
+                entry.event,
+                UpfrontEvent::Hop { operation_id: id, .. } if id == operation_id.0
+            );
+            entry.unfunded |= matches;
+            matches
+        })
+    }
+
+    /// The purchase under `payment_hash` was never funded.
+    pub fn cancel_purchase(&mut self, payment_hash: &[u8; 32]) {
+        self.pending.retain(|entry| {
+            !(entry.payment_hash == *payment_hash
+                && matches!(entry.event, UpfrontEvent::Purchase { .. }))
+        });
+        self.revision += 1;
+    }
+
+    fn change(&mut self, change: impl FnMut(&mut UpfrontEntry) -> bool) -> bool {
+        let changed = self.pending.iter_mut().map(change).filter(|c| *c).count() > 0;
+        self.revision += changed as u64;
+        changed
+    }
+}
+
+fn clamp(msat: i128) -> u64 {
+    msat.clamp(0, u64::MAX as i128) as u64
+}
+
+/// How much more to have a hop receive, of a payment of `amount_msat`, for
+/// the credits left once its `upfront_fee_msat` is charged: up to what
+/// [`upfront_payment_msat`] would buy, once they are below half of it.
+pub fn refueling_msat(
+    credits_msat: u64,
+    upfront_fee_msat: u64,
+    multiple: u64,
+    amount_msat: u64,
+) -> u64 {
+    if upfront_fee_msat == 0 {
+        return 0;
+    }
+    let target = upfront_payment_msat(multiple, upfront_fee_msat);
+    let left = credits_msat.saturating_sub(upfront_fee_msat);
+    if left >= target / 2 {
+        return 0;
+    }
+    (target - left).min(amount_msat / MAX_REFUELING_FRACTION)
 }
 
 /// Credits to buy from a router `multiple` times over, on a route whose
@@ -363,6 +482,7 @@ fn push<T>(events: &mut Vec<T>, event: T) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cassis_core::protocol::UpfrontCharge;
 
     const PAYER: [u8; 32] = [1; 32];
     const DAY: u64 = 24 * 60 * 60;
@@ -379,102 +499,213 @@ mod tests {
         }
     }
 
-    fn bought(router: &mut RouterAssessment, amount_msat: u64) {
-        router.bought(
-            &PAYER,
-            UpfrontPaymentRecord {
-                payment_hash: [0; 32],
-                amount_msat,
-                network: "cashu::a".into(),
-                at: 0,
+    fn terms(credits_msat: u64) -> UpfrontTerms {
+        UpfrontTerms {
+            always_outgoing_fee_msat: 500,
+            failure_fee_msat: 500,
+            hold_fee_msat: 0,
+            credits_msat,
+            credited: Vec::new(),
+            charges: Vec::new(),
+            payment_hash: None,
+            payment_metadata: None,
+        }
+    }
+
+    fn charge(id: u8, charged_msat: u64, given_back_msat: u64, closed: bool) -> UpfrontCharge {
+        UpfrontCharge {
+            operation_id: OperationId([id; 16]),
+            charged_msat,
+            given_back_msat,
+            closed,
+        }
+    }
+
+    fn purchase(id: u8, amount_msat: u64) -> UpfrontEntry {
+        UpfrontEntry {
+            payment_hash: [id; 32],
+            event: UpfrontEvent::Purchase { amount_msat },
+            at: 0,
+            until: DAY,
+            due_at: None,
+            unfunded: false,
+        }
+    }
+
+    fn hop(id: u8, hold_fee_msat: u64) -> UpfrontEntry {
+        UpfrontEntry {
+            event: UpfrontEvent::Hop {
+                operation_id: [id; 16],
+                always_outgoing_fee_msat: 500,
+                failure_fee_msat: 500,
+                hold_fee_msat,
+                refueling_msat: 0,
             },
-        );
+            ..purchase(id, 0)
+        }
+    }
+
+    fn pair(credits_msat: u64) -> (RouterAssessment, UpfrontLedger) {
+        (
+            RouterAssessment::new([2; 32]),
+            UpfrontLedger::new(PAYER, credits_msat),
+        )
     }
 
     #[test]
-    fn pays_five_times_the_route_s_highest_upfront_fee_or_20_sat() {
-        assert_eq!(upfront_payment_msat(5, 1_000), 20_000);
-        assert_eq!(upfront_payment_msat(5, 5_000), 25_000);
-        assert_eq!(upfront_payment_msat(5, 50_000), 250_000);
+    fn pays_a_multiple_of_the_route_s_highest_upfront_fee_or_20_sat() {
+        assert_eq!(upfront_payment_msat(2, 1_000), 20_000);
+        assert_eq!(upfront_payment_msat(10, 5_000), 50_000);
     }
 
     #[test]
-    fn follows_the_router_within_one_upfront_fee_and_blacklists_beyond() {
-        let mut router = RouterAssessment::new([2; 32]);
-        assert_eq!(router.reconcile(&PAYER, 0, 1_000, 0), Reconciled::Agreed);
-        bought(&mut router, 20_000);
-        router.executed(&PAYER, 1_000);
-        assert_eq!(router.expected_credits(&PAYER), Some(19_000));
-        // An EXECUTE we did not hear back from.
+    fn a_purchase_whose_answer_was_lost_is_taken() {
+        let (mut router, mut ledger) = pair(0);
+        ledger.add(purchase(1, 20_000));
         assert_eq!(
-            router.reconcile(&PAYER, 18_000, 1_000, 10),
-            Reconciled::Followed
+            router.reconcile(&mut ledger, &terms(0), 10),
+            Reconciled::Agreed
         );
-        assert_eq!(router.expected_credits(&PAYER), Some(18_000));
-        assert!(!router.blacklisted(10));
+        assert_eq!(ledger.pending.len(), 1);
+        let credited = UpfrontTerms {
+            credited: vec![Bytes32([1; 32])],
+            ..terms(20_000)
+        };
+        assert_eq!(
+            router.reconcile(&mut ledger, &credited, 20),
+            Reconciled::Agreed
+        );
+        assert!(ledger.pending.is_empty());
+        assert_eq!(ledger.balance_msat, 20_000);
+    }
+
+    #[test]
+    fn a_purchase_never_credited_blacklists_once() {
+        let (mut router, mut ledger) = pair(0);
+        ledger.add(purchase(1, 20_000));
+        assert!(ledger.succeeded(&[1; 32], 10, 10));
         assert!(matches!(
-            router.reconcile(&PAYER, 16_000, 1_000, 20),
+            router.reconcile(&mut ledger, &terms(0), 10),
             Reconciled::Blacklisted(_)
         ));
-        assert!(router.blacklisted(20));
-        assert!(!router.blacklisted(20 + DAY));
+        assert_eq!(
+            router.reconcile(&mut ledger, &terms(0), 20),
+            Reconciled::Agreed
+        );
     }
 
     #[test]
-    fn expects_the_refund_part_back_after_a_settled_hop() {
-        let mut router = RouterAssessment::new([2; 32]);
-        assert_eq!(router.reconcile(&PAYER, 0, 2_000, 0), Reconciled::Agreed);
-        bought(&mut router, 20_000);
-        // Two hops charged 2 sat each, of which 1 sat pays for a refund.
-        router.executed(&PAYER, 2_000);
-        router.executed(&PAYER, 2_000);
-        router.settled(&PAYER, 1_000, 100);
-        router.settled(&PAYER, 1_000, 200);
-        // Not given back yet, within the grace: as expected.
+    fn overlapping_payments_explain_themselves() {
+        let (mut router, mut ledger) = pair(20_000);
+        ledger.add(hop(1, 0));
+        ledger.add(hop(2, 0));
+        let both = UpfrontTerms {
+            charges: vec![charge(1, 1_000, 0, false), charge(2, 1_000, 0, false)],
+            ..terms(18_000)
+        };
+        assert_eq!(router.reconcile(&mut ledger, &both, 10), Reconciled::Agreed);
+        assert_eq!(ledger.balance_msat, 20_000);
+        // The first settles after the payer gave up on it.
+        let one = UpfrontTerms {
+            charges: vec![charge(1, 1_000, 500, true), charge(2, 1_000, 0, false)],
+            ..terms(18_500)
+        };
+        assert_eq!(router.reconcile(&mut ledger, &one, 20), Reconciled::Agreed);
+        assert_eq!(ledger.pending.len(), 1);
+        assert_eq!(ledger.balance_msat, 19_500);
+        assert!(router.balance_tweaks.is_empty());
+    }
+
+    #[test]
+    fn follows_a_surplus() {
+        let (mut router, mut ledger) = pair(1_000);
         assert_eq!(
-            router.reconcile(&PAYER, 16_000, 2_000, 300),
+            router.reconcile(&mut ledger, &terms(90_000), 0),
             Reconciled::Agreed
         );
-        // One given back: taken, the other still owed.
+        assert_eq!(ledger.balance_msat, 90_000);
+    }
+
+    #[test]
+    fn a_hop_that_funded_nothing_charges_nothing() {
+        let (mut router, mut ledger) = pair(20_000);
+        ledger.add(hop(1, 0));
+        assert!(ledger.unfunded(&OperationId([1; 16])));
+        let charged = UpfrontTerms {
+            charges: vec![charge(1, 1_000, 0, true)],
+            ..terms(19_000)
+        };
         assert_eq!(
-            router.reconcile(&PAYER, 17_000, 2_000, 400),
-            Reconciled::Agreed
-        );
-        assert_eq!(router.expected_credits(&PAYER), Some(17_000));
-        assert_eq!(router.owed_refunds.len(), 1);
-        // The other one past the grace and still not given back: off.
-        assert_eq!(
-            router.reconcile(&PAYER, 17_000, 2_000, 200 + REFUND_GRACE_SECS),
+            router.reconcile(&mut ledger, &charged, 10),
             Reconciled::Followed
         );
-        assert!(router.owed_refunds.is_empty());
+    }
+
+    #[test]
+    fn a_settled_hop_gives_back_within_the_grace() {
+        let kept = UpfrontTerms {
+            charges: vec![charge(1, 25_000, 0, false)],
+            ..terms(75_000)
+        };
+        let (mut router, mut ledger) = pair(100_000);
+        ledger.add(hop(1, 24_000));
+        assert!(ledger.succeeded(&[1; 32], REFUND_GRACE_SECS, 0));
+        assert_eq!(router.reconcile(&mut ledger, &kept, 10), Reconciled::Agreed);
+        // An hour of the day it could be held: 1 of 24 sat, and 0.5 sat.
+        let mut honest = ledger.clone();
+        let back = UpfrontTerms {
+            charges: vec![charge(1, 25_000, 23_500, true)],
+            ..terms(98_500)
+        };
+        assert_eq!(
+            router.reconcile(&mut honest, &back, REFUND_GRACE_SECS),
+            Reconciled::Agreed
+        );
+        assert!(matches!(
+            router.reconcile(&mut ledger, &kept, REFUND_GRACE_SECS),
+            Reconciled::Blacklisted(_)
+        ));
+    }
+
+    #[test]
+    fn a_retry_does_not_mark_the_attempts_before_it() {
+        let (_, mut ledger) = pair(20_000);
+        ledger.add(hop(1, 0));
+        assert!(!ledger.succeeded(&[1; 32], 2 * DAY, DAY));
     }
 
     #[test]
     fn blacklists_a_second_tweak_within_five_executed_attempts() {
-        let mut router = RouterAssessment::new([2; 32]);
-        bought(&mut router, 20_000);
+        let (mut router, mut ledger) = pair(20_000);
         assert_eq!(
-            router.reconcile(&PAYER, 19_000, 1_000, 0),
+            router.reconcile(&mut ledger, &terms(19_000), 0),
             Reconciled::Followed
         );
         for _ in 0..5 {
-            router.executed(&PAYER, 1_000);
+            router.executed();
         }
         assert_eq!(
-            router.reconcile(&PAYER, 13_000, 1_000, 0),
+            router.reconcile(&mut ledger, &terms(18_000), 0),
             Reconciled::Followed
         );
         for _ in 0..4 {
-            router.executed(&PAYER, 1_000);
+            router.executed();
         }
         assert!(matches!(
-            router.reconcile(&PAYER, 10_000, 1_000, 0),
+            router.reconcile(&mut ledger, &terms(17_000), 0),
             Reconciled::Blacklisted(_)
         ));
         // Blacklisted again: twice as long.
         router.blacklist("again".into(), 0);
         assert_eq!(router.blacklisted_until, Some(2 * DAY));
+    }
+
+    #[test]
+    fn refuels_below_half_and_never_past_a_hundredth_of_the_payment() {
+        assert_eq!(refueling_msat(20_000, 1_000, 2, 10_000_000), 0);
+        assert_eq!(refueling_msat(10_000, 1_000, 2, 10_000_000), 11_000);
+        assert_eq!(refueling_msat(10_000, 1_000, 2, 100_000), 1_000);
+        assert_eq!(refueling_msat(0, 0, 2, 100_000), 0);
     }
 
     #[test]
@@ -503,13 +734,13 @@ mod tests {
     fn prepays_more_to_trusted_and_busy_routers() {
         let now = 200 * DAY;
         let mut router = RouterAssessment::new([2; 32]);
-        assert_eq!(router.prepayment_multiple(now), 5);
+        assert_eq!(router.prepayment_multiple(now), 2);
         // Ten successes spread over the last ten days: trusted.
         for day in 0..10 {
             router.succeeded(payment(now - day * DAY));
         }
         router.successes.reverse();
-        assert_eq!(router.prepayment_multiple(now), 5);
+        assert_eq!(router.prepayment_multiple(now), 2);
         for day in 0..10 {
             router.successes.insert(0, payment(now - (10 + day) * DAY));
         }
@@ -517,7 +748,7 @@ mod tests {
         // A recent blacklisting undoes it.
         let mut blacklisted = router.clone();
         blacklisted.blacklist("off".into(), now);
-        assert_eq!(blacklisted.prepayment_multiple(now), 5);
+        assert_eq!(blacklisted.prepayment_multiple(now), 2);
         // An old one barely counts.
         let mut forgiven = router.clone();
         forgiven.blacklist("off".into(), now - 120 * DAY);

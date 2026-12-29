@@ -888,6 +888,43 @@ pub struct Prepare {
     /// whole payment completes. It is neither forwarded nor a fee.
     #[serde(default)]
     pub upfront_refueling_msat: u64,
+    /// What the payer does not know the outcome of yet, for the router
+    /// to report on in [`UpfrontTerms`].
+    #[serde(default)]
+    pub upfront_pending: UpfrontPending,
+}
+
+/// Most entries of an [`UpfrontPending`].
+pub const MAX_UPFRONT_PENDING: usize = 256;
+
+/// Changes to its credits with a router a payer is not sure of.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpfrontPending {
+    /// Payments made to buy credits, by payment hash.
+    pub payments: Vec<Bytes32>,
+    /// Hops EXECUTEd.
+    pub operations: Vec<OperationId>,
+}
+
+impl UpfrontPending {
+    pub fn len(&self) -> usize {
+        self.payments.len() + self.operations.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// What a hop changed in the payer's credits so far.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpfrontCharge {
+    pub operation_id: OperationId,
+    pub charged_msat: u64,
+    /// Fees given back, and the refueling once credited.
+    pub given_back_msat: u64,
+    /// Neither changes anymore.
+    pub closed: bool,
 }
 
 /// A router's answer to a [`Prepare`] it accepts.
@@ -918,6 +955,14 @@ pub struct UpfrontTerms {
     /// preimage it gives back the part for the time left.
     #[serde(default)]
     pub hold_fee_msat: u64,
+    /// Which of [`UpfrontPending::payments`] are part of
+    /// [`UpfrontTerms::credits_msat`].
+    #[serde(default)]
+    pub credited: Vec<Bytes32>,
+    /// What those of [`UpfrontPending::operations`] the router EXECUTEd
+    /// changed in [`UpfrontTerms::credits_msat`].
+    #[serde(default)]
+    pub charges: Vec<UpfrontCharge>,
     /// The payer's credits with the router, in msat: what it bought,
     /// less what the hops it EXECUTEd were charged. The PREPAREs still
     /// waiting for their EXECUTE hold their upfront fee out of them
@@ -1191,6 +1236,8 @@ mod tests {
             always_outgoing_fee_msat: 800,
             failure_fee_msat: 200,
             hold_fee_msat: 0,
+            credited: Vec::new(),
+            charges: Vec::new(),
             credits_msat: 0,
             payment_hash: Some(issued.preimage(&[9; 32]).sha256()),
             payment_metadata: Some(encoded),

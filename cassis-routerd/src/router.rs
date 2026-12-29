@@ -16,8 +16,9 @@
 //! charges them, and a hop failing before it funds the outgoing HTLC
 //! gives them back ([`FailReason::keeps_upfront_fee`]), one learning the
 //! preimage its failure fee and the hold fee
-//! ([`RouteOffer::upfront_hold_fee_ppm_per_hour`]) of the time left. A
-//! PREPARE may also ask for an upfront
+//! ([`RouteOffer::upfront_hold_fee_ppm_per_hour`]) of the time left. Each
+//! PREPARE also reports what became of the payments and hops its payer is
+//! not sure of. A PREPARE may also ask for an upfront
 //! refueling: more in the incoming HTLC than the hop needs, credited
 //! to the payer once the hop learns the preimage. Upfront
 //! payments are paid to this node as invoices it keeps no record of,
@@ -32,8 +33,8 @@ use crate::db::{
 use async_trait::async_trait;
 use cassis_core::network::{Htlc, InvoiceTarget, Network, NetworkId};
 use cassis_core::protocol::{
-    Commit, Discard, Execute, FailReason, Prepare, PreparePayee, Prepared, Request, Response,
-    Settle, UpfrontMetadata, UpfrontTerms,
+    Commit, Discard, Execute, FailReason, MAX_UPFRONT_PENDING, Prepare, PreparePayee, Prepared,
+    Request, Response, Settle, UpfrontCharge, UpfrontMetadata, UpfrontPending, UpfrontTerms,
 };
 use cassis_core::routing::{self, RouteAnnouncement};
 use cassis_core::transport::Handler;
@@ -429,6 +430,11 @@ impl Router {
         if prepare.incoming_network == prepare.outgoing_network {
             return Err("incoming and outgoing network are the same".into());
         }
+        if prepare.upfront_pending.len() > MAX_UPFRONT_PENDING {
+            return Err(format!(
+                "more than {MAX_UPFRONT_PENDING} pending changes to the upfront credits"
+            ));
+        }
         if prepare.outgoing_amount_msat == 0 || prepare.outgoing_amount_msat > prepare.amount_msat {
             return Err("outgoing amount must be positive and at most the incoming amount".into());
         }
@@ -575,16 +581,17 @@ impl Router {
         let mut reservations = self.0.reservations.lock().await;
         match asked {
             Ok(target) if reservations.contains_key(&prepare.operation_id) => {
-                let credits = match self.db().accounts().get(AccountKey(*peer.as_bytes())) {
-                    Ok(account) => account.map_or(0, |account| account.balance_msat),
-                    Err(error) => {
-                        reservations.remove(&prepare.operation_id);
-                        drop(reservations);
-                        self.release(&prepare.incoming_network, prepare.payment_hash)
-                            .await;
-                        return Err(db_error(error));
-                    }
-                };
+                let (credits, credited, charges) =
+                    match self.credits(*peer.as_bytes(), &prepare.upfront_pending) {
+                        Ok(credits) => credits,
+                        Err(error) => {
+                            reservations.remove(&prepare.operation_id);
+                            drop(reservations);
+                            self.release(&prepare.incoming_network, prepare.payment_hash)
+                                .await;
+                            return Err(db_error(error));
+                        }
+                    };
                 let held: u64 = reservations
                     .iter()
                     .filter(|(id, reservation)| {
@@ -604,6 +611,8 @@ impl Router {
                         always_outgoing_fee_msat: upfront_always_outgoing_fee_msat,
                         failure_fee_msat: upfront_failure_fee_msat,
                         hold_fee_msat: upfront_hold_fee_msat,
+                        credited,
+                        charges,
                         credits_msat: credits,
                         payment_hash: upfront_payment.as_ref().map(|(hash, _)| *hash),
                         payment_metadata: upfront_payment.map(|(_, metadata)| metadata),
@@ -628,6 +637,45 @@ impl Router {
                 Err(error)
             }
         }
+    }
+
+    /// The credits of `payer`, and which of the `pending` payments and
+    /// hops of its own changed them, all as of the same moment.
+    fn credits(
+        &self,
+        payer: [u8; 32],
+        pending: &UpfrontPending,
+    ) -> orangedb::Result<(u64, Vec<Bytes32>, Vec<UpfrontCharge>)> {
+        self.db().read(|tx| {
+            let credits = tx
+                .accounts()
+                .get(AccountKey(payer))?
+                .map_or(0, |account| account.balance_msat);
+            let mut credited = Vec::new();
+            for hash in &pending.payments {
+                if tx
+                    .upfront_payments()
+                    .get(UpfrontPaymentHash(hash.0))?
+                    .is_some_and(|payment| payment.payer == payer)
+                {
+                    credited.push(*hash);
+                }
+            }
+            let mut charges = Vec::new();
+            for id in &pending.operations {
+                if let Some(charge) = tx.charges().get(ChargeId(id.0))?
+                    && charge.payer == payer
+                {
+                    charges.push(UpfrontCharge {
+                        operation_id: *id,
+                        charged_msat: charge.charged_msat,
+                        given_back_msat: charge.given_back_msat,
+                        closed: charge.closed,
+                    });
+                }
+            }
+            Ok((credits, credited, charges))
+        })
     }
 
     /// Start forwarding a prepared hop, or report on one already

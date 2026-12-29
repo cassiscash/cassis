@@ -127,6 +127,10 @@ amount_msat >= outgoing_amount_msat + conditional fees + upfront_refueling_msat
 The router adds it to the credits once it learns the preimage, so only
 when the payment completes.
 
+It may also carry `upfront_pending`, what the payer is not sure the
+credits reflect: `payments`, the hashes it paid to buy credits, and
+`operations`, the hops it EXECUTEd; at most 256 together.
+
 A PREPARE the router accepts answers with:
 
 - `target`: what the incoming HTLC locks to;
@@ -138,6 +142,11 @@ A PREPARE the router accepts answers with:
   - `hold_fee_msat`: what it charges on top for the time held, at most
     the announced;
   - `credits_msat`: the payer's credits, bought less charged;
+  - `credited`: which of the pending `payments` it credited;
+  - `charges`: for each of the pending `operations` it EXECUTEd,
+    `operation_id`, `charged_msat`, `given_back_msat` (fees given back and
+    refueling credited) and `closed`, once neither changes anymore. All as
+    of the same moment as `credits_msat`;
   - when the credits, less the fees the payer's other pending PREPAREs
     hold, do not cover the fees: `payment_hash` and `payment_metadata`.
     Otherwise the PREPARE holds the fees.
@@ -154,8 +163,13 @@ it may have funded one (`InterruptedWhileFunding`,
 the failure fee and the hold fee of the time left, and plus the
 refueling, once it learns the preimage.
 
-The payer expects the credits to show the failure fees and refuelings
-of the hops that settled within an hour of the payment succeeding.
+The payer journals every purchase and EXECUTE before it sends it, and
+lists it as pending until the router reports it credited or closed. It
+expects no less than the credits last reported, changed by what the
+router reports of each pending entry, as long as that is within what the
+payer knows: a purchase the router answered is credited, a hop that funded
+nothing charges nothing, and one that settled gives back what it owes
+within an hour of the payment succeeding. More than that is no fault.
 
 To buy credits the payer pays the router an invoice it builds itself:
 direct, unsigned, payable at the PREPARE `target` (any network but

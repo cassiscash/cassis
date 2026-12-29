@@ -9,13 +9,52 @@
 //!   name, whose preimage servers it asks for payments to claim, with
 //!   the links to configure them.
 //! * [`RouterAssessment`]s: how each router it paid through behaved,
-//!   the upfront credits it expects to hold there, and whether it is
-//!   blacklisted.
+//!   and whether it is blacklisted.
+//! * [`UpfrontLedger`]s: the upfront credits it holds with each router.
 
 pub use db_schema::*;
 
+/// The assessments as they were while they held the expected credits.
+#[orangedb::schema]
+mod db_schema_v1 {
+    use super::db_schema::{BalanceTweak, Blacklisting, RoutedPayment, UpfrontPaymentRecord};
+
+    #[embed]
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct UpfrontAccount {
+        pub payer: [u8; 32],
+        pub expected_msat: u64,
+    }
+
+    #[embed]
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct OwedRefund {
+        pub payer: [u8; 32],
+        pub amount_msat: u64,
+        pub at: u64,
+    }
+
+    #[entity]
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct RouterAssessment {
+        #[id([u8; 32])]
+        pub router: RouterKey,
+        pub successes: Vec<RoutedPayment>,
+        pub prepare_failures: Vec<RoutedPayment>,
+        pub execute_failures: Vec<RoutedPayment>,
+        pub upfront_payments: Vec<UpfrontPaymentRecord>,
+        pub accounts: Vec<UpfrontAccount>,
+        pub owed_refunds: Vec<OwedRefund>,
+        pub balance_tweaks: Vec<BalanceTweak>,
+        pub blacklisted_until: Option<u64>,
+        pub blacklistings: Vec<Blacklisting>,
+        pub executed_attempts: u64,
+    }
+}
+
 #[orangedb::schema]
 pub mod db_schema {
+    use super::db_schema_v1 as v1;
     use crate::stored::{
         StoredHtlc, StoredInvoiceNetwork, StoredPayeeGatewayReceiveAuthorization, StoredPeerAddr,
     };
@@ -207,26 +246,52 @@ pub mod db_schema {
         pub at: u64,
     }
 
-    /// The credits this wallet expects to hold with a router under one
-    /// of its endpoint keys: routers keep them by the key that PREPAREs.
+    /// What a payment does to the credits held with a router.
     #[embed]
     #[derive(Clone, Debug, PartialEq, Eq)]
-    pub struct UpfrontAccount {
-        /// Iroh key.
-        pub payer: [u8; 32],
-        pub expected_msat: u64,
+    pub enum UpfrontEvent {
+        /// Credits bought.
+        Purchase { amount_msat: u64 },
+        /// A hop EXECUTEd, and the most it charges.
+        Hop {
+            operation_id: [u8; 16],
+            always_outgoing_fee_msat: u64,
+            failure_fee_msat: u64,
+            hold_fee_msat: u64,
+            refueling_msat: u64,
+        },
     }
 
-    /// The refund part of an upfront fee a router owes back to the
-    /// credits under `payer`: a hop through it settled.
+    /// An [`UpfrontEvent`] whose effect on the credits is not final, as
+    /// far as this wallet knows.
     #[embed]
     #[derive(Clone, Debug, PartialEq, Eq)]
-    pub struct OwedRefund {
-        /// Iroh key.
-        pub payer: [u8; 32],
-        pub amount_msat: u64,
-        /// When the payment succeeded.
+    pub struct UpfrontEntry {
+        pub payment_hash: [u8; 32],
+        pub event: UpfrontEvent,
+        /// Journaled then, before the router was asked.
         pub at: u64,
+        /// The router cannot act on it for the first time after this.
+        pub until: u64,
+        /// By when the router must have credited it, once its payment
+        /// succeeded.
+        pub due_at: Option<u64>,
+        /// The router said it funded nothing, so it charges nothing.
+        pub unfunded: bool,
+    }
+
+    /// The upfront credits held with a router, by the iroh key this
+    /// wallet talks to it from, which is another for every router.
+    #[entity]
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct UpfrontLedger {
+        #[id([u8; 32])]
+        pub payer: UpfrontLedgerKey,
+        /// The credits last reported, less what `pending` had changed.
+        pub balance_msat: u64,
+        pub pending: Vec<UpfrontEntry>,
+        /// Counts the changes, to tell reports asked for before one.
+        pub revision: u64,
     }
 
     /// A time the router reported other credits than expected, within
@@ -266,15 +331,36 @@ pub mod db_schema {
         /// It failed to forward once EXECUTEd.
         pub execute_failures: Vec<RoutedPayment>,
         pub upfront_payments: Vec<UpfrontPaymentRecord>,
-        pub accounts: Vec<UpfrontAccount>,
-        /// All of them, oldest first, until the credits reported show
-        /// them.
-        pub owed_refunds: Vec<OwedRefund>,
         pub balance_tweaks: Vec<BalanceTweak>,
         /// Left out of routes until then.
         pub blacklisted_until: Option<u64>,
         pub blacklistings: Vec<Blacklisting>,
         /// Attempts that EXECUTEd the router, ever.
         pub executed_attempts: u64,
+    }
+
+    /// Drops the expected credits, asked again from each router, and the
+    /// blacklistings over them, which honest routers got too.
+    #[migrate]
+    fn router_assessment_from_v1(old: v1::RouterAssessment) -> orangedb::Result<RouterAssessment> {
+        let over_credits = |b: &Blacklisting| {
+            b.reason.starts_with("reported ") || b.reason.starts_with("credits off ")
+        };
+        let lifted = old.blacklistings.last().is_some_and(over_credits);
+        Ok(RouterAssessment {
+            router: RouterKey(old.router.0),
+            successes: old.successes,
+            prepare_failures: old.prepare_failures,
+            execute_failures: old.execute_failures,
+            upfront_payments: old.upfront_payments,
+            balance_tweaks: Vec::new(),
+            blacklisted_until: old.blacklisted_until.filter(|_| !lifted),
+            blacklistings: old
+                .blacklistings
+                .into_iter()
+                .filter(|b| !over_credits(b))
+                .collect(),
+            executed_attempts: old.executed_attempts,
+        })
     }
 }
