@@ -39,7 +39,7 @@
 //! Back this file up, or the mnemonics.
 
 use cassis_core::NetworkId;
-use cassis_core::keys::{Mnemonic, NodeKeys, generate_mnemonic, parse_wallet_mnemonic};
+use cassis_core::keys::{Mnemonic, NodeKeys, generate_mnemonic, parse_mnemonic};
 use cassis_core::routing::HopLimits;
 use cassis_networks::NetworkSettings;
 use serde::Deserialize;
@@ -203,7 +203,7 @@ impl NetworkConfig {
             .mnemonic
             .as_deref()
             .ok_or_else(|| format!("networks.\"{network}\" has no mnemonic"))?;
-        parse_wallet_mnemonic(words).map_err(|e| format!("{network} mnemonic: {e}"))
+        parse_mnemonic(words).map_err(|e| format!("{network} mnemonic: {e}"))
     }
 
     /// What opening `network` takes, its wallet kept under `dir`.

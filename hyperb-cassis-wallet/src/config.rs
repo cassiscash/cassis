@@ -23,7 +23,7 @@
 //! ```
 
 use cassis_core::NetworkId;
-use cassis_core::keys::{generate_mnemonic, parse_wallet_mnemonic};
+use cassis_core::keys::{generate_mnemonic, parse_mnemonic};
 use cassis_networks::NetworkSettings;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -71,7 +71,7 @@ impl Entry {
     /// `cassis-wallet`.
     #[allow(unused_variables)]
     pub fn settings(&self, network: &NetworkId, dir: &Path) -> Result<NetworkSettings, String> {
-        let mnemonic = parse_wallet_mnemonic(
+        let mnemonic = parse_mnemonic(
             self.mnemonic
                 .as_deref()
                 .ok_or_else(|| format!("{network} has no mnemonic"))?,

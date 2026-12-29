@@ -1,4 +1,4 @@
-//! Every key a node uses, derived from one 12-word BIP39 mnemonic: each is
+//! Every key a node uses, derived from one 12- or 24-word BIP39 mnemonic: each is
 //! `HMAC-SHA512(seed, "cassis/<label>")`, truncated to 32 bytes.
 //!
 //! A node has two kinds of iroh keys, never an ephemeral one: the
@@ -21,10 +21,8 @@ type HmacSha512 = Hmac<Sha512>;
 pub enum SeedError {
     #[error("could not parse BIP39 mnemonic: {0}")]
     InvalidMnemonic(#[from] bip39::Error),
-    #[error("expected a {SEED_WORD_COUNT}-word mnemonic, got {0} words")]
-    WrongWordCount(usize),
     #[error("expected a 12- or 24-word mnemonic, got {0} words")]
-    WrongWalletWordCount(usize),
+    WrongWordCount(usize),
     #[error("the seed derives an invalid key")]
     InvalidDerivation,
 }
@@ -47,11 +45,7 @@ pub struct NodeKeys {
 
 impl NodeKeys {
     pub fn from_mnemonic(mnemonic: &str) -> Result<Self, SeedError> {
-        let words = mnemonic.split_whitespace().count();
-        if words != SEED_WORD_COUNT {
-            return Err(SeedError::WrongWordCount(words));
-        }
-        let seed = bip39::Mnemonic::parse(mnemonic)?.to_seed("");
+        let seed = parse_mnemonic(mnemonic)?.to_seed("");
         let node = SecretKey::from_bytes(scalar(&seed, b"cassis/node"))
             .expect("scalar() yields a valid secp256k1 secret");
         let iroh = hmac(&seed, b"cassis/receiver", None);
@@ -117,12 +111,11 @@ fn hmac(seed: &[u8; 64], label: &[u8], counter: Option<u32>) -> [u8; 32] {
         .expect("32 bytes")
 }
 
-/// Parse the 12- or 24-word BIP39 mnemonic a network wallet is restored
-/// from.
-pub fn parse_wallet_mnemonic(mnemonic: &str) -> Result<Mnemonic, SeedError> {
+/// Parse a 12- or 24-word BIP39 mnemonic.
+pub fn parse_mnemonic(mnemonic: &str) -> Result<Mnemonic, SeedError> {
     let words = mnemonic.split_whitespace().count();
     if !matches!(words, 12 | 24) {
-        return Err(SeedError::WrongWalletWordCount(words));
+        return Err(SeedError::WrongWordCount(words));
     }
     Ok(Mnemonic::parse(mnemonic)?)
 }
@@ -194,7 +187,7 @@ mod tests {
     const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
     #[test]
-    fn rejects_non_twelve_word_mnemonics() {
+    fn rejects_other_word_counts() {
         assert!(matches!(
             NodeKeys::from_mnemonic(&format!("abandon abandon abandon {MNEMONIC}")),
             Err(SeedError::WrongWordCount(15))
@@ -279,11 +272,12 @@ mod tests {
     }
 
     #[test]
-    fn wallet_mnemonics_have_twelve_or_twenty_four_words() {
-        assert!(parse_wallet_mnemonic(MNEMONIC).is_ok());
+    fn mnemonics_have_twelve_or_twenty_four_words() {
+        assert!(parse_mnemonic(MNEMONIC).is_ok());
+        assert!(NodeKeys::from_mnemonic(&format!("{}art", "abandon ".repeat(23))).is_ok());
         assert!(matches!(
-            parse_wallet_mnemonic("abandon abandon"),
-            Err(SeedError::WrongWalletWordCount(2))
+            parse_mnemonic("abandon abandon"),
+            Err(SeedError::WrongWordCount(2))
         ));
     }
 

@@ -20,7 +20,7 @@ pub struct _CassisConfig {
     /// of routers). Keep it across restarts: payments in flight are
     /// settled from it.
     pub data_dir: String,
-    /// The seed phrase (12 words) the plugin's keys derive from: its
+    /// The seed phrase (12 or 24 words) the plugin's keys derive from: its
     /// identity as a payee and a payer. The host keeps it, with its own
     /// secrets; `generate_mnemonic` makes one. A data directory belongs
     /// to one seed phrase.

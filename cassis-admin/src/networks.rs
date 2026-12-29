@@ -8,7 +8,7 @@
 //! keeps wallets on them has them kept by `hyperb-cassis-wallet` instead.
 
 use crate::Refresh;
-use cassis_core::keys::parse_wallet_mnemonic;
+use cassis_core::keys::parse_mnemonic;
 use cassis_core::{Network, NetworkId};
 use cassis_networks::NetworkSettings;
 use futures::future::BoxFuture;
@@ -364,7 +364,7 @@ impl NetworkConfig {
             .mnemonic
             .as_deref()
             .ok_or_else(|| format!("networks.\"{id}\" has no mnemonic"))?;
-        let mnemonic = parse_wallet_mnemonic(words).map_err(|e| format!("{id} mnemonic: {e}"))?;
+        let mnemonic = parse_mnemonic(words).map_err(|e| format!("{id} mnemonic: {e}"))?;
         Ok(NetworkSettings {
             esplora_url: self.esplora_url.clone(),
             ..NetworkSettings::new(mnemonic, cassis_networks::network_dir(dir, id))
