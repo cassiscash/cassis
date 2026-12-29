@@ -12,6 +12,7 @@ use crate::db::Payment;
 use cassis_admin::networks::{Daemon, NetworkConfig, Networks, Opened, Opener};
 use cassis_admin::view::{ago, fact, sat, stat, until};
 use cassis_admin::{AdminConfig, AdminEdit, App, Args, ConfigFile, Identity, Refresh};
+use cassis_core::offline::ONLINE_ONLY_KINDS;
 use cassis_core::routing::{autohue, autoname};
 use cassis_core::{Bytes32, Network, NetworkId, XOnlyPubKey, unix_now};
 use cassis_node::stored;
@@ -40,19 +41,10 @@ impl Opener<NetworkConfig> for PreimageOpener {
         config: &'a NetworkConfig,
     ) -> BoxFuture<'a, Result<Opened, String>> {
         Box::pin(async move {
-            if id.kind() == "lightning" {
-                return Err(
-                    "lightning cannot go through a preimage server: its hold invoices need the \
-                     payee online"
-                        .into(),
-                );
-            }
-            if id.kind() == "spark" {
-                return Err(
-                    "spark cannot go through a preimage server: only the payee can verify its \
-                     HTLCs"
-                        .into(),
-                );
+            if ONLINE_ONLY_KINDS.contains(&id.kind()) {
+                return Err(format!(
+                    "{id} cannot go through a preimage server: only the payee can verify its HTLCs"
+                ));
             }
             let settings = config.settings(id, &self.dir)?;
             Ok(Opened {

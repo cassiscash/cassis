@@ -55,6 +55,10 @@ use std::collections::HashSet;
 use std::convert::Infallible;
 use std::fmt;
 
+/// The kinds of network an offline payee cannot be paid on: only the payee
+/// itself, online, can verify HTLCs to it there.
+pub const ONLINE_ONLY_KINDS: [&str; 3] = ["licash", "lightning", "spark"];
+
 /// Default of [`PayeeGatewayReceiveAuthorization::min_final_timeout_secs`]: how
 /// long the payee may stay offline after a payment before it claims.
 pub const DEFAULT_MIN_FINAL_TIMEOUT_SECS: u64 = 7 * 24 * 3600;

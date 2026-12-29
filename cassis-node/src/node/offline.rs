@@ -27,8 +27,8 @@ use async_trait::async_trait;
 use cassis_core::keys::NodeKeys;
 use cassis_core::network::{Htlc, Network, NetworkError, NetworkId};
 use cassis_core::offline::{
-    GatewayDestination, PayeeGatewayReceiveAuthorization, PayeeGatewayReceiveAuthorizationKind,
-    PreimageGroup, endpoint_public_key,
+    GatewayDestination, ONLINE_ONLY_KINDS, PayeeGatewayReceiveAuthorization,
+    PayeeGatewayReceiveAuthorizationKind, PreimageGroup, endpoint_public_key,
 };
 use cassis_core::protocol::{Invoice, InvoiceReceiver, Metadata};
 use cassis_core::receive::{
@@ -227,9 +227,7 @@ impl OfflineProviders for FixedProviders {
 }
 
 /// Where the gateway may pay this node: its claim key on each of
-/// `networks`. Lightning is refused: its hold invoices need this node
-/// online. So is Spark, where only the payee can tell that it will be able
-/// to claim an HTLC.
+/// `networks`, none of which may be of [`ONLINE_ONLY_KINDS`].
 async fn destinations(networks: &[Arc<dyn Network>]) -> Result<Vec<GatewayDestination>, String> {
     if networks.is_empty() {
         return Err("receiving offline needs at least one network".into());
@@ -237,12 +235,7 @@ async fn destinations(networks: &[Arc<dyn Network>]) -> Result<Vec<GatewayDestin
     let mut destinations = Vec::with_capacity(networks.len());
     for network in networks {
         let id = network.id();
-        if id.kind() == "lightning" {
-            return Err(format!(
-                "{id} cannot be paid to an offline payee: its hold invoices need it online"
-            ));
-        }
-        if id.kind() == "spark" {
+        if ONLINE_ONLY_KINDS.contains(&id.kind()) {
             return Err(format!(
                 "{id} cannot be paid to an offline payee: only the payee can verify its HTLCs"
             ));
