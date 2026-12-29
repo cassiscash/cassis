@@ -20,6 +20,9 @@
 //! # forward_slack_secs = 3600
 //! # final_slack_secs = 3600
 //!
+//! [web]
+//! # listen = "127.0.0.1:8081"      # the public web page; "" turns it off
+//!
 //! [admin]
 //! # listen = "127.0.0.1:7980"      # open admin page over HTTP; "" turns it off
 //! # iroh = true                    # admin page over iroh, for `peers`
@@ -28,7 +31,7 @@
 
 use crate::GatewayPolicy;
 use cassis_admin::networks::NetworkConfig;
-use cassis_admin::{AdminSection, DaemonConfig};
+use cassis_admin::{AdminSection, DaemonConfig, WebSection};
 use cassis_core::NetworkId;
 use cassis_core::keys::NodeKeys;
 use serde::Deserialize;
@@ -36,6 +39,9 @@ use std::collections::BTreeMap;
 
 /// Where the admin page listens by default, next to a router's.
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:7980";
+
+/// Where the public web page listens by default.
+pub const DEFAULT_WEB_LISTEN: &str = "127.0.0.1:8081";
 
 /// A fresh config, with `mnemonic`.
 pub fn template(mnemonic: &str) -> String {
@@ -63,6 +69,11 @@ mnemonic = "{mnemonic}"
 # final_slack_secs = 3600               # margin on top of the payee's final timeout
 [terms]
 
+# The public web page, whose address payees type in their wallets. Put it
+# behind HTTPS; a change applies on restart:
+# listen = "127.0.0.1:8081"       # "" turns it off
+[web]
+
 # The admin interface: open over HTTP on loopback, and over iroh to the
 # renderers listed in peers (or paired with the link printed on start):
 # listen = "127.0.0.1:7980"
@@ -82,6 +93,8 @@ pub struct Config {
     #[serde(default)]
     pub terms: GatewayPolicy,
     #[serde(default)]
+    pub web: WebSection,
+    #[serde(default)]
     pub admin: AdminSection,
 }
 
@@ -95,6 +108,7 @@ impl DaemonConfig for Config {
     fn check(&self) -> Result<(), String> {
         self.keys()?;
         self.admin.resolve(DEFAULT_LISTEN).check()?;
+        self.web.listen_addr(DEFAULT_WEB_LISTEN)?;
         for id in self.networks.keys() {
             NetworkId::parse(id)?;
         }

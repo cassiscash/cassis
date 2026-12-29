@@ -10,14 +10,16 @@
 //!
 //! Each network is compiled in by the cargo feature of the same name.
 //!
+//! A public web page gives payees its address (see [`cassis_admin::web`]).
 //! It also serves an admin interface for hyperb renderers (see
 //! [`cassis_preimage_server::admin`]).
 
 use cassis_admin::networks::Networks;
+use cassis_admin::web::{self, Page};
 use cassis_admin::{ConfigFile, RESTART_GRACE, Refresh, Server, reexec, shutdown_signal};
 use cassis_core::keys::{NodeKeys, generate_mnemonic};
 use cassis_preimage_server::admin::{PreimageAdmin, PreimageOpener};
-use cassis_preimage_server::config::{Config, TEMPLATE, fill_mnemonics};
+use cassis_preimage_server::config::{Config, DEFAULT_WEB_LISTEN, TEMPLATE, fill_mnemonics};
 use cassis_preimage_server::{Db, PreimageServer, ServerConfig};
 use clap::Parser;
 use std::path::{Path, PathBuf};
@@ -93,6 +95,24 @@ async fn run(cli: Cli) -> Result<(), String> {
         relay.as_deref().unwrap_or("unknown")
     );
     println!("{}", server.peer_id());
+
+    if let Some(addr) = config.web.listen_addr(DEFAULT_WEB_LISTEN)? {
+        let server = server.clone();
+        web::serve(addr, move || {
+            let server = server.clone();
+            Box::pin(async move {
+                Page {
+                    title: "Cassis preimage server",
+                    role: "cassis-preimage-server",
+                    about: "It checks that a gateway paid you before letting it keep the payer's money. It never holds any.",
+                    key: server.peer_id(),
+                    relay: server.home_relay().await,
+                    networks: server.network_ids(),
+                }
+            })
+        })
+        .await;
+    }
 
     let refresh = Refresh::default();
     let admin = Server::new(

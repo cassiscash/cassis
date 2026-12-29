@@ -575,8 +575,10 @@ A wallet that needs one of them:
 - does this once, when the payee registers, and keeps the key: the page
   is not asked again, so changing it later moves no payee elsewhere.
 
-One page may publish both roles. Whoever controls the page when a payee
-registers picks the key it gets.
+One page may publish both roles. It should be served with
+`Access-Control-Allow-Origin: *`, or wallets that run in a browser cannot
+read it. Whoever controls the page when a payee registers picks the key it
+gets.
 
 ### 5.3 Preimage server groups
 

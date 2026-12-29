@@ -39,9 +39,11 @@ mod icon;
 mod iroh;
 pub mod networks;
 pub mod view;
+pub mod web;
 
 pub use args::Args;
 pub use config::{AdminConfig, AdminEdit, AdminSection, ConfigFile, DaemonConfig};
+pub use web::WebSection;
 
 use hyperb_cassis_wallet::{Drafts, WalletAdmin, Watching};
 use hypereffect::vtree::{self, Node};

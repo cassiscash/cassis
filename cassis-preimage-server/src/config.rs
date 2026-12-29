@@ -8,6 +8,9 @@
 //! [networks.arkade]
 //! # esplora_url = "https://..."    # chain API of arkade, bark and bitcoin
 //!
+//! [web]
+//! # listen = "127.0.0.1:8082"      # the public web page; "" turns it off
+//!
 //! [admin]
 //! # listen = "127.0.0.1:7981"      # open admin page over HTTP; "" turns it off
 //! # iroh = true                    # admin page over iroh, for `peers`
@@ -16,7 +19,7 @@
 
 use cassis_admin::config::put;
 use cassis_admin::networks::NetworkConfig;
-use cassis_admin::{AdminSection, ConfigFile, DaemonConfig};
+use cassis_admin::{AdminSection, ConfigFile, DaemonConfig, WebSection};
 use cassis_core::NetworkId;
 use cassis_core::keys::generate_mnemonic;
 use serde::Deserialize;
@@ -26,6 +29,9 @@ use std::collections::BTreeMap;
 /// gateway's.
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:7981";
 
+/// Where the public web page listens by default.
+pub const DEFAULT_WEB_LISTEN: &str = "127.0.0.1:8082";
+
 pub const TEMPLATE: &str = r#"# cassis-preimage-server config, followed as it changes. The admin interface
 # edits the admin section, keeping comments. Its keys are in the seed file.
 
@@ -34,6 +40,11 @@ pub const TEMPLATE: &str = r#"# cassis-preimage-server config, followed as it ch
 # [networks.arkade]
 # esplora_url = "https://..."
 [networks]
+
+# The public web page, whose address payees type in their wallets. Put it
+# behind HTTPS; a change applies on restart:
+# listen = "127.0.0.1:8082"       # "" turns it off
+[web]
 
 # The admin interface: open over HTTP on loopback, and over iroh to the
 # renderers listed in peers (or paired with the link printed on start):
@@ -49,12 +60,15 @@ pub struct Config {
     #[serde(default)]
     pub networks: BTreeMap<String, NetworkConfig>,
     #[serde(default)]
+    pub web: WebSection,
+    #[serde(default)]
     pub admin: AdminSection,
 }
 
 impl DaemonConfig for Config {
     fn check(&self) -> Result<(), String> {
         self.admin.resolve(DEFAULT_LISTEN).check()?;
+        self.web.listen_addr(DEFAULT_WEB_LISTEN)?;
         for id in self.networks.keys() {
             NetworkId::parse(id)?;
         }

@@ -11,13 +11,15 @@
 //!
 //! Each network is compiled in by the cargo feature of the same name.
 //!
+//! A public web page gives payees its address (see [`cassis_admin::web`]).
 //! It also serves an admin interface for hyperb renderers (see
 //! [`cassis_gateway::admin`]).
 
+use cassis_admin::web::{self, Page};
 use cassis_admin::{ConfigFile, RESTART_GRACE, Refresh, Server, reexec, shutdown_signal};
 use cassis_core::keys::generate_mnemonic;
 use cassis_gateway::admin::{GatewayAdmin, KINDS};
-use cassis_gateway::config::{Config, template};
+use cassis_gateway::config::{Config, DEFAULT_WEB_LISTEN, template};
 use cassis_gateway::db::Db;
 use cassis_gateway::{Gateway, GatewayConfig};
 use clap::Parser;
@@ -97,6 +99,24 @@ async fn run(cli: Cli) -> Result<(), String> {
         relay.as_deref().unwrap_or("unknown")
     );
     println!("{}", gateway.peer_id());
+
+    if let Some(addr) = config.web.listen_addr(DEFAULT_WEB_LISTEN)? {
+        let gateway = gateway.clone();
+        web::serve(addr, move || {
+            let gateway = gateway.clone();
+            Box::pin(async move {
+                Page {
+                    title: "Cassis gateway",
+                    role: "cassis-gateway",
+                    about: "It takes payments for people whose wallets are closed, and pays them on through HTLCs only they can claim.",
+                    key: gateway.peer_id(),
+                    relay: gateway.home_relay().await,
+                    networks: gateway.network_ids(),
+                }
+            })
+        })
+        .await;
+    }
 
     let refresh = Refresh::default();
     let app = GatewayAdmin::new(gateway.clone(), file, wallets, relay);
