@@ -19,11 +19,13 @@
 //! refueling: more in the incoming HTLC than the hop needs, credited
 //! to the payer once the hop learns the preimage. Upfront
 //! payments are paid to this node as invoices it keeps no record of,
-//! which [`UpfrontReceiver`] recognises by their [`UpfrontMetadata`].
+//! which [`UpfrontReceiver`] recognises by their [`UpfrontMetadata`]; it
+//! journals each before claiming it, and the settlement loop finishes
+//! those interrupted.
 
 use crate::db::{
     Account, AccountKey, Attempt, AttemptOutcome, Credited, Db, Hop, HopId, HopState,
-    UpfrontPayment, UpfrontPaymentHash,
+    UpfrontClaim, UpfrontClaimHash, UpfrontPayment, UpfrontPaymentHash,
 };
 use async_trait::async_trait;
 use cassis_core::network::{Htlc, InvoiceTarget, Network, NetworkId};
@@ -51,6 +53,8 @@ const RESERVATION_TTL_SECS: u64 = 600;
 /// [`routing::ANNOUNCEMENT_MAX_AGE_SECS`].
 const ANNOUNCE_INTERVAL: Duration = Duration::from_secs(3 * 60 * 60);
 const SETTLE_INTERVAL: Duration = Duration::from_secs(10);
+/// How long after its expiry an upfront payment is still tried to claim.
+const CLAIM_GIVE_UP_SECS: u64 = 7 * 24 * 60 * 60;
 /// A hop is only announced while its outgoing network can send this
 /// much: 5000 sat.
 const MIN_ANNOUNCED_SEND_MSAT: u64 = 5_000_000;
@@ -937,8 +941,10 @@ impl Router {
         if hop.state != HopState::Forwarded || hop.owner != *peer.as_bytes() || !matches {
             return;
         }
-        hop.preimage = Some(settle.preimage.0);
-        self.save_preimage(&hop);
+        if hop.preimage.is_none() {
+            hop.preimage = Some(settle.preimage.0);
+            self.save_preimage(&hop);
+        }
         self.claim(&hop).await;
     }
 
@@ -1056,6 +1062,11 @@ impl Router {
         loop {
             ticker.tick().await;
             self.expire_reservations().await;
+            for claim in self.upfront_claims() {
+                let router = self.clone();
+                self.node()
+                    .spawn(async move { router.resume_upfront_claim(claim).await });
+            }
             for id in self.forwarded() {
                 let router = self.clone();
                 self.node().spawn(async move { router.advance(id).await });
@@ -1063,11 +1074,59 @@ impl Router {
         }
     }
 
-    /// One pass over the hops in flight: expired reservations, and
-    /// forwarded hops whose outgoing HTLC may be claimed or refundable.
+    /// One pass over the hops in flight: expired reservations, upfront
+    /// payments left unclaimed, and forwarded hops whose outgoing HTLC may
+    /// be claimed or refundable.
     pub async fn settle_once(&self) {
         self.expire_reservations().await;
+        for claim in self.upfront_claims() {
+            self.resume_upfront_claim(claim).await;
+        }
         futures::future::join_all(self.forwarded().into_iter().map(|id| self.advance(id))).await;
+    }
+
+    fn upfront_claims(&self) -> Vec<UpfrontClaim> {
+        self.db().upfront_claims().all().unwrap_or_else(|error| {
+            warn!("listing upfront claims: {error}");
+            Vec::new()
+        })
+    }
+
+    /// Finish `claim` if its COMMIT did not, and forget it once it is
+    /// credited or beyond claiming.
+    async fn resume_upfront_claim(&self, claim: UpfrontClaim) {
+        let hash = Bytes32(claim.payment_hash.0);
+        // Held by the COMMIT while it claims.
+        let Some(_busy) = self.node().busy(format!("invoice:{hash}")) else {
+            return;
+        };
+        let network = NetworkId(claim.network.clone());
+        let htlc = match Htlc::try_from(&claim.htlc) {
+            Ok(htlc) => htlc,
+            Err(error) => {
+                error!("upfront payment {hash}: {error}");
+                return;
+            }
+        };
+        let resumed = self
+            .node()
+            .resume_released_claim(&network, &htlc, Bytes32(claim.preimage))
+            .await;
+        match resumed {
+            Ok(true) => {}
+            Ok(false) => warn!("upfront payment {} was refunded", hash.short()),
+            Err(error) if unix_now() < htlc.expiry.saturating_add(CLAIM_GIVE_UP_SECS) => {
+                warn!(
+                    "claiming upfront payment {}: {error}; retrying",
+                    hash.short()
+                );
+                return;
+            }
+            Err(error) => error!("giving up on upfront payment {hash}: {error}"),
+        }
+        if let Err(error) = self.db().upfront_claims().delete(claim.payment_hash) {
+            warn!("forgetting upfront claim {}: {error}", hash.short());
+        }
     }
 
     /// The hops whose outgoing HTLC is funded.
@@ -1159,7 +1218,8 @@ impl Router {
 /// Receives the upfront payments payers buy credits with: invoices this
 /// node never issued, whose [`UpfrontMetadata`] gives the preimage away
 /// to this node alone, and their amount. Each is credited to the payer
-/// that COMMITs it, once.
+/// that COMMITs it, once, and journaled as an [`UpfrontClaim`] before it is
+/// claimed.
 struct UpfrontReceiver {
     db: Arc<Db>,
     secret: [u8; 32],
@@ -1188,48 +1248,69 @@ impl PreimageReleaser for UpfrontReceiver {
         self.released(commit.metadata.as_ref())
     }
 
-    async fn claimed(&self, commit: &Commit, peer: &PublicKey, released: &Released) {
+    async fn claiming(
+        &self,
+        commit: &Commit,
+        peer: &PublicKey,
+        released: &Released,
+        htlc: &Htlc,
+    ) -> Result<(), String> {
+        self.db
+            .upfront_claims()
+            .upsert(&UpfrontClaim {
+                payment_hash: UpfrontClaimHash(commit.payment_hash.0),
+                payer: *peer.as_bytes(),
+                amount_msat: released.amount_msat,
+                network: commit.network.0.clone(),
+                htlc: htlc.into(),
+                preimage: released.preimage.0,
+            })
+            .map(|_| ())
+            .map_err(db_error)
+    }
+
+    async fn claimed(&self, payment_hash: &Bytes32) -> Result<(), String> {
         let now = unix_now();
-        let payer = *peer.as_bytes();
-        let credited = self.db.write(|tx| {
-            let hash = UpfrontPaymentHash(commit.payment_hash.0);
-            if tx.upfront_payments().get(hash.clone())?.is_some() {
-                return Ok(false);
-            }
-            tx.upfront_payments().insert(&UpfrontPayment {
-                payment_hash: hash,
-                payer,
-                amount_msat: released.amount_msat,
-                network: commit.network.0.clone(),
-                at: now,
-            })?;
-            let mut account = tx
-                .accounts()
-                .get(AccountKey(payer))?
-                .unwrap_or_else(|| Account::new(payer, now));
-            account.credit(Credited {
-                payment_hash: commit.payment_hash.0,
-                amount_msat: released.amount_msat,
-                network: commit.network.0.clone(),
-                at: now,
-            });
-            tx.accounts().upsert(&account)?;
-            Ok::<_, orangedb::Error>(true)
-        });
-        match credited {
-            Ok(true) => info!(
+        let credited = self
+            .db
+            .write(|tx| {
+                let hash = UpfrontPaymentHash(payment_hash.0);
+                if tx.upfront_payments().get(hash.clone())?.is_some() {
+                    return Ok(None);
+                }
+                let Some(claim) = tx.upfront_claims().get(UpfrontClaimHash(payment_hash.0))? else {
+                    return Ok(None);
+                };
+                tx.upfront_payments().insert(&UpfrontPayment {
+                    payment_hash: hash,
+                    payer: claim.payer,
+                    amount_msat: claim.amount_msat,
+                    network: claim.network.clone(),
+                    at: now,
+                })?;
+                let mut account = tx
+                    .accounts()
+                    .get(AccountKey(claim.payer))?
+                    .unwrap_or_else(|| Account::new(claim.payer, now));
+                account.credit(Credited {
+                    payment_hash: payment_hash.0,
+                    amount_msat: claim.amount_msat,
+                    network: claim.network.clone(),
+                    at: now,
+                });
+                tx.accounts().upsert(&account)?;
+                Ok::<_, orangedb::Error>(Some(claim))
+            })
+            .map_err(db_error)?;
+        if let Some(claim) = credited {
+            info!(
                 "{} credited {} msat of upfront credits on {}",
-                peer.fmt_short(),
-                released.amount_msat,
-                commit.network
-            ),
-            Ok(false) => {}
-            Err(error) => error!(
-                "crediting upfront payment {} of {} msat to {peer}: {error}",
-                commit.payment_hash.short(),
-                released.amount_msat
-            ),
+                Bytes32(claim.payer).short(),
+                claim.amount_msat,
+                claim.network
+            );
         }
+        Ok(())
     }
 }
 

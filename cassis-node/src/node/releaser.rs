@@ -1,8 +1,8 @@
 //! Receiving invoices the node keeps no record of.
 
 use async_trait::async_trait;
-use cassis_core::Bytes32;
 use cassis_core::protocol::{Commit, PreparePayee};
+use cassis_core::{Bytes32, Htlc};
 use iroh_base::PublicKey;
 
 /// What a [`PreimageReleaser`] lets a COMMIT claim.
@@ -31,10 +31,23 @@ pub trait PreimageReleaser: Send + Sync {
     /// must be worth, or `None` to refuse the payment.
     async fn release(&self, commit: &Commit) -> Option<Released>;
 
-    /// The HTLC of `commit`, which `peer` sent, is claimed with what
-    /// [`PreimageReleaser::release`] handed over. Called once the claim
-    /// went through, before the node records the payment.
-    async fn claimed(&self, commit: &Commit, peer: &PublicKey, released: &Released) {
-        let _ = (commit, peer, released);
+    /// `htlc` verified and is about to be claimed for `peer`, who sent
+    /// `commit`. An error leaves it unclaimed.
+    async fn claiming(
+        &self,
+        commit: &Commit,
+        peer: &PublicKey,
+        released: &Released,
+        htlc: &Htlc,
+    ) -> Result<(), String> {
+        let _ = (commit, peer, released, htlc);
+        Ok(())
+    }
+
+    /// The HTLC under `payment_hash` is claimed. Called before the node
+    /// records the payment and answers the COMMIT.
+    async fn claimed(&self, payment_hash: &Bytes32) -> Result<(), String> {
+        let _ = payment_hash;
+        Ok(())
     }
 }

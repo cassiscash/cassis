@@ -154,8 +154,10 @@ u64     amount msat     -- appended by the payer
 of which the router hands out the first two fields. The preimage is
 `SHA-256("cassis/upfront/1" || nonce || secret)`, `secret` known to the
 router only, so the router keeps no record of the hashes it hands out.
-On COMMIT it derives the preimage, claims an HTLC of at least the
-amount, and credits the amount to the committing peer, once per hash.
+On COMMIT it derives the preimage, verifies an HTLC of at least the
+amount, journals whom to credit, claims the HTLC, and credits the amount to
+the committing peer, once per hash, before it answers. A claim something
+interrupted is finished from the journal.
 
 ## 3. Signatures
 

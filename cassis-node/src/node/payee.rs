@@ -7,7 +7,7 @@ use crate::db::{
 };
 use crate::stored::stored_metadata;
 use cassis_core::keys::NodeKeys;
-use cassis_core::network::{Htlc, HtlcReceiver, InvoiceTarget, NetworkId};
+use cassis_core::network::{Htlc, HtlcReceiver, InvoiceTarget, NetworkId, OutgoingState};
 use cassis_core::protocol::{
     Commit, Invoice, InvoiceBody, InvoiceNetwork, Metadata, PreparePayee, Response,
 };
@@ -439,23 +439,60 @@ impl Node {
             htlc.payment_hash.short(),
             commit.network
         );
+        releaser.claiming(&commit, &peer, &released, &htlc).await?;
         network
             .claim_incoming(&htlc, released.preimage)
             .await
             .map_err(|e| format!("claim failed: {e}"))?;
-        releaser.claimed(&commit, &peer, &released).await;
+        releaser.claimed(&htlc.payment_hash).await?;
+        self.record_released(&commit.network, &htlc, released.preimage)
+    }
+
+    fn record_released(
+        &self,
+        network: &NetworkId,
+        htlc: &Htlc,
+        preimage: Bytes32,
+    ) -> Result<(), String> {
         self.db()
-            .write(|tx| {
-                tx.transactions().insert(&Transaction {
-                    payment_hash: TransactionHash(htlc.payment_hash.0),
-                    direction: Direction::Incoming,
-                    amount_msat: htlc.amount_msat,
-                    network: commit.network.0.clone(),
-                    preimage: released.preimage.0,
-                    at: unix_now(),
-                })
+            .transactions()
+            .insert(&Transaction {
+                payment_hash: TransactionHash(htlc.payment_hash.0),
+                direction: Direction::Incoming,
+                amount_msat: htlc.amount_msat,
+                network: network.0.clone(),
+                preimage: preimage.0,
+                at: unix_now(),
             })
+            .map(|_| ())
             .map_err(db_error)
+    }
+
+    /// Finish a claim [`PreimageReleaser::claiming`](super::PreimageReleaser::claiming)
+    /// announced and something interrupted, even if it went through.
+    /// `Ok(false)` if the HTLC was refunded instead.
+    pub async fn resume_released_claim(
+        &self,
+        network: &NetworkId,
+        htlc: &Htlc,
+        preimage: Bytes32,
+    ) -> Result<bool, String> {
+        if self.received_preimage(&htlc.payment_hash).is_some() {
+            return Ok(true);
+        }
+        let opened = self.network(network)?;
+        if let Err(error) = opened.claim_incoming_htlc(htlc, preimage).await {
+            // Only this node can claim it with the preimage.
+            match opened.check_outgoing_htlc(htlc).await {
+                Ok(OutgoingState::Claimed(found)) if found == preimage => {}
+                Ok(OutgoingState::Refunded) => return Ok(false),
+                _ => return Err(format!("claim failed: {error}")),
+            }
+        }
+        let releaser = self.preimage_releaser().ok_or("nothing to release to")?;
+        releaser.claimed(&htlc.payment_hash).await?;
+        self.record_released(network, htlc, preimage)?;
+        Ok(true)
     }
 
     /// The preimage of a payment this node was paid, from its record.

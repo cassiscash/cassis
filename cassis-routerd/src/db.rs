@@ -7,7 +7,8 @@
 //! An [`Account`] per payer holds the upfront credits upfront fees are
 //! charged from, with the payer's last upfront payments and attempts.
 //! Every [`UpfrontPayment`] credited is kept for good, so none is
-//! credited twice.
+//! credited twice, and an [`UpfrontClaim`] from before its HTLC is claimed
+//! until it is credited, so none is lost.
 
 pub use db_schema::*;
 
@@ -150,6 +151,20 @@ pub mod db_schema {
         pub amount_msat: u64,
         pub network: String,
         pub at: u64,
+    }
+
+    /// An upfront payment verified and about to be claimed.
+    #[entity]
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct UpfrontClaim {
+        #[id([u8; 32])]
+        pub payment_hash: UpfrontClaimHash,
+        /// Iroh key of the payer to credit.
+        pub payer: [u8; 32],
+        pub amount_msat: u64,
+        pub network: String,
+        pub htlc: StoredHtlc,
+        pub preimage: [u8; 32],
     }
 
     impl Account {

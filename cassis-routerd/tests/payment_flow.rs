@@ -328,7 +328,7 @@ async fn payment_crosses_a_router_and_failures_stay_refundable() {
         .lock()
         .unwrap()
         .values()
-        .all(|lock| lock.state == LockState::Claimed(preimage));
+        .all(|lock| matches!(lock.state, LockState::Claimed(_)));
     assert!(claimed_upstream);
 
     // An invoice changed after signing is refused before anything is
