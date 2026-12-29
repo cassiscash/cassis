@@ -16,11 +16,10 @@
 //!
 //! [networks.arkade]
 //! mnemonic = "twelve words ..."
-//! # esplora_url = "https://..."    # chain API of arkade and bitcoin
+//! # esplora_url = "https://..."    # chain API of arkade, bark and bitcoin
 //!
 //! [networks.lightning]
 //! lnd = { rest_url = "https://127.0.0.1:8080", tls_cert_path = "...", macaroon_path = "..." }
-//! # or: bark-lightning = {}       # Second's server, or { server_url, esplora_url }
 //! # or: spark-lightning = {}      # Spark wallet; { api_key } on mainnet
 //!
 //! [networks.liquid]
@@ -35,7 +34,7 @@
 //! BIP44 under RSK's coin type on `rootstock`, BIP44 under Ethereum's on
 //! `citrea`, a Stark key ground from BIP44 under Starknet's on
 //! `starknet-wbtc`, SLIP-10 under Solana's on `solana-wbtc`, bark's own
-//! seed on a bark-lightning `lightning`, Breez's Spark keys on a
+//! seed on `bark`, Breez's Spark keys on a
 //! spark-lightning `lightning`, fedimint's own root secret on `fedimint`.
 //! Back this file up, or the mnemonics.
 
@@ -97,14 +96,11 @@ impl PayerConfig {
 pub struct NetworkConfig {
     /// BIP39 mnemonic (12 or 24 words) of the wallet on this network.
     pub mnemonic: Option<String>,
-    /// Chain API of `arkade` and `bitcoin`, instead of the public one.
+    /// Chain API of `arkade`, `bark` and `bitcoin`, instead of the public
+    /// one.
     pub esplora_url: Option<String>,
     /// The LND node of a `lightning` network.
     pub lnd: Option<LndConfig>,
-    /// The Ark server of a `lightning` network going through
-    /// bark-lightning.
-    #[serde(rename = "bark-lightning")]
-    pub bark_lightning: Option<BarkLightningConfig>,
     /// A `lightning` network going through a Spark lightning wallet.
     #[serde(rename = "spark-lightning")]
     pub spark_lightning: Option<SparkLightningConfig>,
@@ -120,15 +116,6 @@ pub struct LndConfig {
     pub rest_url: String,
     pub tls_cert_path: Option<PathBuf>,
     pub macaroon_path: Option<PathBuf>,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[cfg_attr(not(feature = "bark-lightning"), allow(dead_code))]
-pub struct BarkLightningConfig {
-    /// Second's server for mainnet and signet when unset.
-    pub server_url: Option<String>,
-    pub esplora_url: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -227,38 +214,12 @@ impl NetworkConfig {
         if self.lnd.is_some() {
             return Err(format!("{network}: this build has no LND support"));
         }
-        #[cfg(not(feature = "bark-lightning"))]
-        if self.bark_lightning.is_some() {
-            return Err(format!(
-                "{network}: this build has no bark-lightning support"
-            ));
-        }
         #[cfg(not(feature = "spark-lightning"))]
         if self.spark_lightning.is_some() {
             return Err(format!(
                 "{network}: this build has no spark-lightning support"
             ));
         }
-        #[cfg(feature = "bark-lightning")]
-        let bark_lightning = match &self.bark_lightning {
-            None => None,
-            Some(bark_lightning) => {
-                let default =
-                    cassis_networks::bark_lightning::BarkLightningConfig::default_for(network);
-                Some(cassis_networks::bark_lightning::BarkLightningConfig {
-                    server_url: bark_lightning
-                        .server_url
-                        .clone()
-                        .or_else(|| default.as_ref().map(|d| d.server_url.clone()))
-                        .ok_or_else(|| format!("{network} has no default Ark server"))?,
-                    esplora_url: bark_lightning
-                        .esplora_url
-                        .clone()
-                        .or_else(|| default.as_ref().map(|d| d.esplora_url.clone()))
-                        .ok_or_else(|| format!("{network} has no default Esplora"))?,
-                })
-            }
-        };
         Ok(NetworkSettings {
             mnemonic,
             dir: cassis_networks::network_dir(dir, network),
@@ -271,8 +232,6 @@ impl NetworkConfig {
                     lnd.macaroon_path.clone(),
                 )
             }),
-            #[cfg(feature = "bark-lightning")]
-            bark_lightning,
             #[cfg(feature = "spark-lightning")]
             spark_lightning: self.spark_lightning.as_ref().map(|spark_lightning| {
                 cassis_networks::spark_lightning::SparkLightningConfig {

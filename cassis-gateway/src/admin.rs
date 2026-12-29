@@ -35,8 +35,9 @@ const LISTED: usize = 100;
 /// The kinds of network a gateway is on (see
 /// [`hyperb_cassis_wallet::config::KINDS`]): those a payee can be paid on
 /// while offline.
-pub const KINDS: [&str; 9] = [
+pub const KINDS: [&str; 10] = [
     "arkade",
+    "bark",
     "cashu",
     "liquid",
     "fedimint",

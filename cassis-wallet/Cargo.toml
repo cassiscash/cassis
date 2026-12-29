@@ -10,9 +10,9 @@ name = "cassis-wallet"
 path = "src/main.rs"
 
 [features]
-default = ["arkade", "bark-lightning", "bitcoin", "cashu", "fedimint", "licash", "lightning", "liquid", "rootstock", "citrea", "solana-wbtc", "spark-lightning", "starknet-wbtc"]
+default = ["arkade", "bark", "bitcoin", "cashu", "fedimint", "licash", "lightning", "liquid", "rootstock", "citrea", "solana-wbtc", "spark-lightning", "starknet-wbtc"]
 arkade = ["cassis-networks/arkade"]
-bark-lightning = ["cassis-networks/bark-lightning"]
+bark = ["cassis-networks/bark"]
 bitcoin = ["cassis-networks/bitcoin"]
 cashu = ["cassis-networks/cashu"]
 fedimint = ["cassis-networks/fedimint"]

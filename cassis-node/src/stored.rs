@@ -118,6 +118,11 @@ pub enum StoredDescriptor {
         lock: [u8; 32],
         target: StoredLicashAddress,
     },
+    #[appended]
+    Bark {
+        vtxos: Vec<String>,
+        target: StoredPubKey,
+    },
 }
 
 /// A [`LicashAddress`]: its three compressed keys, as serde and orangedb
@@ -227,6 +232,11 @@ pub enum StoredInvoiceTarget<L = String> {
     Licash {
         network: String,
         target: StoredLicashAddress,
+    },
+    #[appended]
+    Bark {
+        network: String,
+        target: StoredPubKey,
     },
 }
 
@@ -392,6 +402,10 @@ impl<L: StoredLightning> From<&InvoiceTarget<L>> for StoredInvoiceTarget<L::Stor
                 network: network.0.clone(),
                 target: target.into(),
             },
+            InvoiceTarget::Bark { network, target } => Self::Bark {
+                network: network.0.clone(),
+                target: target.into(),
+            },
         }
     }
 }
@@ -445,6 +459,10 @@ impl<L: StoredLightning> TryFrom<&StoredInvoiceTarget<L::Stored>> for InvoiceTar
                 network: NetworkId(network.clone()),
                 target: target.into(),
             },
+            StoredInvoiceTarget::Bark { network, target } => Self::Bark {
+                network: NetworkId(network.clone()),
+                target: target.try_into()?,
+            },
         })
     }
 }
@@ -462,7 +480,8 @@ impl<L> StoredInvoiceTarget<L> {
             | Self::Citrea { network, .. }
             | Self::StarknetWbtc { network, .. }
             | Self::SolanaWbtc { network, .. }
-            | Self::Licash { network, .. } => network,
+            | Self::Licash { network, .. }
+            | Self::Bark { network, .. } => network,
         }
     }
 }
@@ -579,6 +598,10 @@ impl From<&HtlcDescriptor> for StoredDescriptor {
             },
             HtlcDescriptor::Licash { lock, target } => Self::Licash {
                 lock: lock.0,
+                target: (&target).into(),
+            },
+            HtlcDescriptor::Bark { vtxos, target } => Self::Bark {
+                vtxos,
                 target: (&target).into(),
             },
         }
@@ -700,6 +723,10 @@ impl TryFrom<&StoredDescriptor> for HtlcDescriptor {
             StoredDescriptor::Licash { lock, target } => Self::Licash {
                 lock: Bytes32(lock),
                 target: (&target).into(),
+            },
+            StoredDescriptor::Bark { vtxos, target } => Self::Bark {
+                vtxos,
+                target: (&target).try_into()?,
             },
         })
     }

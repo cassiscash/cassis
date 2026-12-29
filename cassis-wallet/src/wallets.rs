@@ -77,14 +77,13 @@ pub enum Command {
         #[command(subcommand)]
         command: ChainCommand,
     },
-    /// Bark lightning wallet of a `lightning` network enabled with
-    /// `--bark-lightning`.
-    #[cfg(feature = "bark-lightning")]
-    BarkLightning {
-        #[arg(long, default_value = "lightning")]
+    /// Bark VTXO wallet at an Ark server.
+    #[cfg(feature = "bark")]
+    Bark {
+        #[arg(long, default_value = "bark")]
         network: String,
         #[command(subcommand)]
-        command: BarkLightningCommand,
+        command: BarkCommand,
     },
     /// Spark lightning wallet of a `lightning` network enabled with
     /// `--spark-lightning`.
@@ -176,13 +175,22 @@ pub enum SparkLightningCommand {
 }
 
 #[derive(Subcommand)]
-pub enum BarkLightningCommand {
+pub enum BarkCommand {
     Balance,
-    /// Ark address to receive VTXOs at.
+    /// Ark address, and the on-chain address to onboard coins from.
     Address,
+    /// Move the on-chain coins into the Ark.
+    Onboard,
     /// Lightning invoice to fund the wallet with; waits until it is paid
     /// and claimed.
     Invoice {
+        #[arg(long)]
+        amount_sat: u64,
+    },
+    /// Send to an Ark or bitcoin address.
+    Send {
+        #[arg(long)]
+        to: String,
         #[arg(long)]
         amount_sat: u64,
     },
@@ -319,28 +327,34 @@ pub async fn run(home: &Home, command: Command, span: &Span) -> Result<(), Strin
                 }
             }
         }
-        #[cfg(feature = "bark-lightning")]
-        Command::BarkLightning { network, command } => {
-            let network = kind(&network, "lightning")?;
-            let wallet = home.open_bark_lightning(&network, span).await?;
+        #[cfg(feature = "bark")]
+        Command::Bark { network, command } => {
+            let network = kind(&network, "bark")?;
+            let wallet = home.open_bark(&network, span).await?;
             let error = |e: cassis_core::NetworkError| e.to_string();
             match command {
-                BarkLightningCommand::Balance => {
-                    println!("{} sat", wallet.spendable_sats().await.map_err(error)?)
+                BarkCommand::Balance => {
+                    let (spendable, other, onchain) = wallet.balance_sats().await.map_err(error)?;
+                    println!("{spendable} sat ({other} pending, {onchain} on-chain)");
                 }
-                BarkLightningCommand::Address => println!(
-                    "{}",
-                    wallet
-                        .wallet()
-                        .new_address()
-                        .await
-                        .map_err(|e| format!("{e:#}"))?
-                ),
-                BarkLightningCommand::Invoice { amount_sat } => {
+                BarkCommand::Address => {
+                    let (ark, onchain) = wallet.new_addresses().await.map_err(error)?;
+                    println!("ark:     {ark}\nonchain: {onchain}");
+                }
+                BarkCommand::Onboard => {
+                    println!("onboarding in {}", wallet.onboard().await.map_err(error)?)
+                }
+                BarkCommand::Invoice { amount_sat } => {
                     let invoice = wallet.funding_invoice(amount_sat).await.map_err(error)?;
                     println!("{invoice}");
                     wallet.claim_funding(&invoice).await.map_err(error)?;
                     println!("claimed {amount_sat} sat");
+                }
+                BarkCommand::Send { to, amount_sat } => {
+                    match wallet.send(&to, amount_sat).await.map_err(error)? {
+                        Some(txid) => println!("{txid}"),
+                        None => println!("sent"),
+                    }
                 }
             }
         }

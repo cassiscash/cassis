@@ -11,7 +11,7 @@
 
 #[cfg(not(any(
     feature = "arkade",
-    feature = "bark-lightning",
+    feature = "bark",
     feature = "bitcoin",
     feature = "cashu",
     feature = "fedimint",
@@ -99,26 +99,15 @@ enum Command {
         lnd_tls_cert: Option<PathBuf>,
         #[arg(long)]
         lnd_macaroon: Option<PathBuf>,
-        /// Go through a bark-lightning wallet at an Ark server instead of
-        /// LND, when enabling `lightning`: Second's server for mainnet and
-        /// signet, unless `--bark-lightning-server` names another.
-        #[arg(long)]
-        bark_lightning: bool,
-        /// Ark server URL, with `--bark-lightning`.
-        #[arg(long, value_name = "URL", requires = "bark_lightning")]
-        bark_lightning_server: Option<String>,
-        /// Esplora API of the Ark server's chain, with `--bark-lightning`.
-        #[arg(long, value_name = "URL", requires = "bark_lightning")]
-        bark_lightning_esplora: Option<String>,
         /// Go through a spark-lightning wallet (Breez's SDK) instead of
         /// LND, when enabling `lightning` or `lightning::regtest`.
-        #[arg(long, conflicts_with = "bark_lightning")]
+        #[arg(long)]
         spark_lightning: bool,
         /// Breez API key, with `--spark-lightning`; mainnet requires one.
         #[arg(long, value_name = "KEY", requires = "spark_lightning")]
         spark_lightning_api_key: Option<String>,
-        /// Chain API of `arkade` and `bitcoin` networks, instead of the
-        /// public one.
+        /// Chain API of `arkade`, `bark` and `bitcoin` networks, instead of
+        /// the public one. `bark::<host>` needs it.
         #[arg(long, value_name = "URL")]
         esplora_url: Option<String>,
     },
@@ -369,9 +358,6 @@ async fn run(cli: Cli) -> Result<(), String> {
             lnd_rest_url,
             lnd_tls_cert,
             lnd_macaroon,
-            bark_lightning,
-            bark_lightning_server,
-            bark_lightning_esplora,
             spark_lightning,
             spark_lightning_api_key,
             esplora_url,
@@ -383,16 +369,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                     if let Some(url) = &esplora_url {
                         table.insert("esplora_url", toml_edit::value(url.as_str()));
                     }
-                    if network.kind() == "lightning" && bark_lightning {
-                        let mut config = toml_edit::InlineTable::new();
-                        if let Some(server) = &bark_lightning_server {
-                            config.insert("server_url", server.as_str().into());
-                        }
-                        if let Some(esplora) = &bark_lightning_esplora {
-                            config.insert("esplora_url", esplora.as_str().into());
-                        }
-                        table.insert("bark-lightning", toml_edit::value(config));
-                    } else if network.kind() == "lightning" && spark_lightning {
+                    if network.kind() == "lightning" && spark_lightning {
                         let mut config = toml_edit::InlineTable::new();
                         if let Some(key) = &spark_lightning_api_key {
                             config.insert("api_key", key.as_str().into());

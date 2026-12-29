@@ -15,8 +15,8 @@ use cassis_core::{Network, NetworkId};
 use cassis_networks::NetworkSettings;
 #[cfg(feature = "arkade")]
 use cassis_networks::arkade;
-#[cfg(feature = "bark-lightning")]
-use cassis_networks::bark_lightning;
+#[cfg(feature = "bark")]
+use cassis_networks::bark;
 #[cfg(feature = "cashu")]
 use cassis_networks::cashu;
 #[cfg(feature = "spark-lightning")]
@@ -111,32 +111,26 @@ impl Home {
     /// operators on chains without a public one (regtest) need.
     pub fn settings(&self, network: &NetworkId) -> Result<NetworkSettings, String> {
         let mut settings = self.config.network(network)?.settings(network, &self.dir)?;
-        if settings.esplora_url.is_none() && matches!(network.kind(), "arkade" | "bitcoin") {
+        if settings.esplora_url.is_none() && matches!(network.kind(), "arkade" | "bark" | "bitcoin")
+        {
             settings.esplora_url = std::env::var("CASSIS_ESPLORA_URL").ok();
         }
         Ok(settings)
     }
 
-    /// The bark-lightning wallet of `network`, which must go through an
-    /// Ark server (`bark-lightning` in its config).
-    #[cfg(feature = "bark-lightning")]
-    pub async fn open_bark_lightning(
+    /// The bark wallet of `network`.
+    #[cfg(feature = "bark")]
+    pub async fn open_bark(
         &self,
         network: &NetworkId,
         span: &Span,
-    ) -> Result<bark_lightning::BarkLightningAdapter, String> {
+    ) -> Result<bark::BarkAdapter, String> {
         let settings = self.settings(network)?;
-        let config = settings.bark_lightning.ok_or_else(|| {
-            format!(
-                "{network} goes through LND here: enable it with --bark-lightning to use \
-                 bark-lightning"
-            )
-        })?;
-        let adapter = bark_lightning::BarkLightningAdapter::open(
+        let adapter = bark::BarkAdapter::open(
             network.clone(),
             &settings.mnemonic,
             &settings.dir,
-            &config,
+            settings.esplora_url.as_deref(),
             span,
         )
         .await?;
@@ -233,9 +227,8 @@ impl Home {
 
 /// The upkeep a long-running node would do now and then (see
 /// [`Network::maintain`]: settling arkade boarding deposits, refreshing
-/// VTXOs before the operator may sweep them, syncing bark-lightning and
-/// spark-lightning), done once
-/// whenever the wallet opens `network`, before any command uses it. A
+/// VTXOs before the operator may sweep them, syncing bark and
+/// spark-lightning), done once whenever the wallet opens `network`, before any command uses it. A
 /// failure only warns: the command may still work.
 pub async fn routine_checks(network: &dyn Network) {
     if let Err(error) = network.maintain().await {

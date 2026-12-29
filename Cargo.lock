@@ -1290,18 +1290,20 @@ dependencies = [
 
 [[package]]
 name = "ark-lib"
-version = "0.9.0"
-source = "git+https://github.com/cassiscash/bark-hold-preimage?rev=441f19d2f2794370536f65a758f06dae8a086eff#441f19d2f2794370536f65a758f06dae8a086eff"
+version = "0.9.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "539f24530379499f4808d6985ce28ac84b09b15c3b345bdbbd2d2552cec74cac"
 dependencies = [
  "async-trait",
- "bark-bitcoin-ext",
+ "bark-bitcoin-ext 0.9.3",
  "bitcoin",
- "chrono",
  "getrandom 0.3.4",
  "hex-conservative 0.3.2",
+ "jiff 1.0.2",
  "lazy_static",
  "lightning 0.2.8",
  "lightning-invoice 0.34.2",
+ "miniscript",
  "rand 0.9.5",
  "secp256k1 0.33.1",
  "serde",
@@ -1855,8 +1857,22 @@ dependencies = [
 
 [[package]]
 name = "bark-bitcoin-ext"
-version = "0.9.0"
-source = "git+https://github.com/cassiscash/bark-hold-preimage?rev=441f19d2f2794370536f65a758f06dae8a086eff#441f19d2f2794370536f65a758f06dae8a086eff"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "66b37e898a854bfab1f0cc74438c0209b11bea560ed8aa18f47e8b86582eb6d3"
+dependencies = [
+ "bitcoin",
+ "lazy_static",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "bark-bitcoin-ext"
+version = "0.9.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "211c52b662693e527c93c85aea05d88852e45e07001c53121827879286d46cff"
 dependencies = [
  "bdk_bitcoind_rpc",
  "bdk_wallet 3.2.0",
@@ -1871,8 +1887,9 @@ dependencies = [
 
 [[package]]
 name = "bark-common"
-version = "0.9.0"
-source = "git+https://github.com/cassiscash/bark-hold-preimage?rev=441f19d2f2794370536f65a758f06dae8a086eff#441f19d2f2794370536f65a758f06dae8a086eff"
+version = "0.9.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "24250d6280d4ea3087edf8323706bdf58581dfdc4c8e64170d90de3d2f0a13f8"
 dependencies = [
  "anyhow",
  "serde",
@@ -1881,14 +1898,15 @@ dependencies = [
 
 [[package]]
 name = "bark-nwc"
-version = "0.9.0"
-source = "git+https://github.com/cassiscash/bark-hold-preimage?rev=441f19d2f2794370536f65a758f06dae8a086eff#441f19d2f2794370536f65a758f06dae8a086eff"
+version = "0.9.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cc53bb2b05c5c7cc1c66adf80510fdb1eb1009cd6c98696720f1362f641464b1"
 dependencies = [
  "anyhow",
- "bark-bitcoin-ext",
+ "bark-bitcoin-ext 0.9.3",
  "bitcoin",
- "chrono",
  "futures",
+ "jiff 1.0.2",
  "log",
  "nostr",
  "nostr-sdk",
@@ -1902,8 +1920,9 @@ dependencies = [
 
 [[package]]
 name = "bark-runtime"
-version = "0.9.0"
-source = "git+https://github.com/cassiscash/bark-hold-preimage?rev=441f19d2f2794370536f65a758f06dae8a086eff#441f19d2f2794370536f65a758f06dae8a086eff"
+version = "0.9.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13593a86286e00f0c5bcd4e5db6827f51c259aeb9a501fd90d7ec3ed974e0f34"
 dependencies = [
  "futures",
  "gloo-timers 0.3.0",
@@ -1915,8 +1934,9 @@ dependencies = [
 
 [[package]]
 name = "bark-server-rpc"
-version = "0.9.0"
-source = "git+https://github.com/cassiscash/bark-hold-preimage?rev=441f19d2f2794370536f65a758f06dae8a086eff#441f19d2f2794370536f65a758f06dae8a086eff"
+version = "0.9.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3039affdb316c1d0185046fb67a149a5dbacb12556cf5359494a9659383d30cf"
 dependencies = [
  "ark-lib",
  "bitcoin",
@@ -1933,13 +1953,14 @@ dependencies = [
 
 [[package]]
 name = "bark-wallet"
-version = "0.9.0"
-source = "git+https://github.com/cassiscash/bark-hold-preimage?rev=441f19d2f2794370536f65a758f06dae8a086eff#441f19d2f2794370536f65a758f06dae8a086eff"
+version = "0.9.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d762c35af818fb7dfe3cd7d30b2019da9d6c456d0cce8c5853b13a356a2680a2"
 dependencies = [
  "anyhow",
  "ark-lib",
  "async-trait",
- "bark-bitcoin-ext",
+ "bark-bitcoin-ext 0.9.3",
  "bark-common",
  "bark-nwc",
  "bark-runtime",
@@ -1947,13 +1968,14 @@ dependencies = [
  "bdk_bitcoind_rpc",
  "bdk_core 0.6.4",
  "bdk_esplora 0.22.3",
+ "bdk_wallet 3.2.0",
  "bip321",
  "bip39",
  "bitcoin",
- "chrono",
  "config",
  "esplora-client 0.12.3",
  "futures",
+ "jiff 1.0.2",
  "lazy_static",
  "libc",
  "lightning 0.2.8",
@@ -1963,7 +1985,6 @@ dependencies = [
  "parking_lot",
  "rand 0.10.4",
  "rmp-serde",
- "rusqlite",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -2231,8 +2252,10 @@ dependencies = [
 [[package]]
 name = "bip321"
 version = "0.4.0"
-source = "git+https://github.com/cassiscash/bark-hold-preimage?rev=441f19d2f2794370536f65a758f06dae8a086eff#441f19d2f2794370536f65a758f06dae8a086eff"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f271e8045de1a54f03466b260a59633b902f3f3dc98967c5eaca2dac40b79e5"
 dependencies = [
+ "bark-bitcoin-ext 0.5.0",
  "bitcoin",
  "lightning 0.2.8",
  "lightning-invoice 0.34.2",
@@ -2892,14 +2915,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "cassis-bark-lightning"
+name = "cassis-bark"
 version = "0.0.0"
 dependencies = [
+ "anyhow",
  "async-trait",
- "bark-bitcoin-ext",
  "bark-wallet",
  "cassis-core",
- "serde",
+ "esplora-client 0.12.3",
+ "redb",
+ "rustls",
+ "tokio",
  "tracing",
 ]
 
@@ -3096,7 +3122,7 @@ name = "cassis-networks"
 version = "0.0.0"
 dependencies = [
  "cassis-arkade",
- "cassis-bark-lightning",
+ "cassis-bark",
  "cassis-bitcoin",
  "cassis-cashu",
  "cassis-citrea",
@@ -8454,6 +8480,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "licash-blockdn"
+version = "0.0.1"
+dependencies = [
+ "bitcoin",
+ "licash",
+ "serde",
+ "serde_json",
+ "url",
+]
+
+[[package]]
 name = "licash-onchain"
 version = "0.0.1"
 dependencies = [
@@ -8484,6 +8521,7 @@ dependencies = [
  "k256",
  "licash",
  "licash-api",
+ "licash-blockdn",
  "licash-onchain",
  "licash-store",
  "lightning-invoice 0.34.2",
@@ -12068,7 +12106,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7753b721174eb8ff87a9a0e799e2d7bc3749323e773db92e0984debb00019d6e"
 dependencies = [
  "bitflags 2.13.2",
- "chrono",
  "fallible-iterator",
  "fallible-streaming-iterator",
  "hashlink 0.9.1",

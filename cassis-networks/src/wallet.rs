@@ -20,8 +20,8 @@ const DEPOSIT_WAIT_SECS: u64 = 24 * 3600;
 pub enum Wallet {
     #[cfg(feature = "arkade")]
     Arkade(Arc<cassis_arkade::ArkadeAdapter>),
-    #[cfg(feature = "bark-lightning")]
-    BarkLightning(Arc<cassis_bark_lightning::BarkLightningAdapter>),
+    #[cfg(feature = "bark")]
+    Bark(Arc<cassis_bark::BarkAdapter>),
     #[cfg(feature = "bitcoin")]
     Bitcoin(Arc<cassis_bitcoin::BitcoinAdapter>),
     #[cfg(feature = "cashu")]
@@ -178,11 +178,16 @@ impl Wallet {
                 ),
                 ..Can::default()
             },
-            #[cfg(feature = "bark-lightning")]
-            Wallet::BarkLightning(_) => Can {
+            #[cfg(feature = "bark")]
+            Wallet::Bark(_) => Can {
                 send: Some("Ark or bitcoin address"),
+                onboard: true,
                 lightning: true,
                 new_addresses: true,
+                note: Some(
+                    "Coins sent to the on-chain address are spendable once onboarded and \
+                     confirmed. The ones left there pay for exits when the server fails.",
+                ),
                 ..Can::default()
             },
             #[cfg(feature = "bitcoin")]
@@ -271,9 +276,10 @@ impl Wallet {
         Ok(match *self {
             #[cfg(feature = "arkade")]
             Wallet::Arkade(ref w) => spendable(w.balance_msat().await.map_err(|e| e.to_string())?),
-            #[cfg(feature = "bark-lightning")]
-            Wallet::BarkLightning(ref w) => {
-                let (spendable, other) = w.balance_sats().await.map_err(|e| e.to_string())?;
+            #[cfg(feature = "bark")]
+            Wallet::Bark(ref w) => {
+                let (spendable, other, onchain) =
+                    w.balance_sats().await.map_err(|e| e.to_string())?;
                 vec![
                     Balance {
                         label: "Spendable",
@@ -282,6 +288,10 @@ impl Wallet {
                     Balance {
                         label: "Refreshing or in flight",
                         msat: other * MSAT_PER_SAT,
+                    },
+                    Balance {
+                        label: "On chain",
+                        msat: onchain * MSAT_PER_SAT,
                     },
                 ]
             }
@@ -347,12 +357,13 @@ impl Wallet {
                     address("On-chain", onchain),
                 ]
             }
-            #[cfg(feature = "bark-lightning")]
-            Wallet::BarkLightning(ref w) => {
-                vec![address(
-                    "Ark",
-                    w.new_address().await.map_err(|e| e.to_string())?,
-                )]
+            #[cfg(feature = "bark")]
+            Wallet::Bark(ref w) => {
+                let (ark, onchain) = w.new_addresses().await.map_err(|e| e.to_string())?;
+                vec![
+                    address("Ark", ark),
+                    address("On-chain (then onboard)", onchain),
+                ]
             }
             #[cfg(feature = "bitcoin")]
             Wallet::Bitcoin(ref w) => vec![address("Bitcoin", w.deposit_address())],
@@ -418,8 +429,8 @@ impl Wallet {
                     _ => unsupported(),
                 }
             }
-            #[cfg(feature = "bark-lightning")]
-            (Wallet::BarkLightning(w), op) => {
+            #[cfg(feature = "bark")]
+            (Wallet::Bark(w), op) => {
                 let error = |e: cassis_core::NetworkError| e.to_string();
                 match op {
                     Op::Send { to, amount_sat } => Ok(Done::said(
@@ -428,6 +439,10 @@ impl Wallet {
                             None => format!("Sent {}", sats(amount_sat)),
                         },
                     )),
+                    Op::Onboard => Ok(Done::said(format!(
+                        "Onboarding in {}",
+                        w.onboard().await.map_err(error)?
+                    ))),
                     Op::Invoice { amount_sat } => {
                         let invoice = w.funding_invoice(amount_sat).await.map_err(error)?;
                         let w = w.clone();

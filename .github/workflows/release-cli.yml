@@ -27,7 +27,7 @@ jobs:
         shell: python
         run: |
           import itertools, json, os
-          features = ["arkade", "bark-lightning", "bitcoin", "cashu",
+          features = ["arkade", "bark", "bitcoin", "cashu",
                       "fedimint", "lightning", "liquid", "rootstock"]
           combos = [list(c) for n in (1, 2) for c in itertools.combinations(features, n)]
           combos.append(features)
@@ -51,7 +51,7 @@ jobs:
         run: |
           import json, os
           # cassis-gateway and cassis-preimage-server do not support lightning.
-          features = ["arkade", "bitcoin", "cashu", "fedimint", "liquid", "rootstock"]
+          features = ["arkade", "bark", "bitcoin", "cashu", "fedimint", "liquid", "rootstock"]
           combos = [[f] for f in features] + [features]
           variants = [
               {

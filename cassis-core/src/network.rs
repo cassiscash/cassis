@@ -29,6 +29,8 @@ use std::time::Duration;
 /// * `arkade`, `arkade::mutinynet` — the public operators — or
 ///   `arkade::<host[:port]>`, any other operator (loopback hosts use
 ///   `http`, everything else `https`)
+/// * `bark`, `bark::signet` — Second's public Ark servers — or
+///   `bark::<host[:port]>`, any other server, addressed like an operator
 /// * `bitcoin`, `bitcoin::mutinynet`, `bitcoin::regtest`
 /// * `rootstock`, `rootstock::testnet`
 /// * `citrea`, `citrea::testnet` — cBTC on Citrea (its testnet4 chain)
@@ -91,6 +93,16 @@ impl NetworkId {
                 }
                 return Ok(Self(spec.to_string()));
             }
+            "bark" => {
+                if param.is_some_and(|host| host.is_empty() || host.contains("://")) {
+                    return Err(
+                        "network 'bark' takes 'signet' or a server host without scheme, \
+                         e.g. bark::127.0.0.1:3535"
+                            .to_string(),
+                    );
+                }
+                return Ok(Self(spec.to_string()));
+            }
             "liquid" | "rootstock" | "citrea" => &["testnet"],
             "starknet-wbtc" => &["sepolia"],
             "solana-wbtc" => &[],
@@ -123,7 +135,7 @@ impl NetworkId {
     }
 
     /// `https://<param>` for a network addressed by host (a cashu mint,
-    /// an arkade operator, a licash hub), `http` for loopback hosts.
+    /// an arkade operator, a bark server, a licash hub), `http` for loopback hosts.
     pub fn host_url(&self) -> Result<String, String> {
         let host = self
             .param()
@@ -158,6 +170,9 @@ impl NetworkId {
             // An offchain claim co-signed by the operator, timed by the
             // chain tip's time.
             "arkade" => 20 * MINUTE,
+            // The wallet gives up on the server while an exit, 144 blocks
+            // on most servers, still fits before the expiry.
+            "bark" => 30 * 60 * MINUTE,
             // The claim must confirm on-chain before a refund can.
             "bitcoin" => 60 * MINUTE,
             // Regular one-minute blocks.
@@ -195,6 +210,10 @@ impl NetworkId {
             // The operator holds the refund against the chain tip's
             // time, which waits for the next block.
             "arkade" => 60 * MINUTE,
+            // The receiver can publish the HTLC as it expires, and then
+            // claim it until the refund's exit delay, 144 blocks on most
+            // servers, is over.
+            "bark" => 30 * 60 * MINUTE,
             // The locktime is held against the median time of the last
             // 11 blocks, about an hour behind, and the refund must then
             // confirm.
@@ -234,6 +253,8 @@ impl NetworkId {
             "licash" => 3,
             // An offchain claim co-signed by the operator, often batched.
             "arkade" => 15,
+            // Requests to the server, which cosigns.
+            "bark" => 5,
             // The lockup must confirm before the receiver relies on it.
             "bitcoin" => match self.param() {
                 // Mutinynet's blocks come every 30 seconds.
@@ -379,6 +400,10 @@ pub enum InvoiceTarget<L = String> {
         network: NetworkId,
         target: LicashAddress,
     },
+    Bark {
+        network: NetworkId,
+        target: PubKey,
+    },
 }
 
 /// What an [`InvoiceTarget::Lightning`] carries.
@@ -482,6 +507,10 @@ impl<L: LightningTarget> InvoiceTarget<L> {
                 target: licash()?,
                 network,
             },
+            "bark" => Self::Bark {
+                target: full()?,
+                network,
+            },
             "lightning" => Self::Lightning {
                 invoice: L::from_invoice(&network, target.to_string())?,
                 network,
@@ -499,7 +528,8 @@ impl<L: LightningTarget> InvoiceTarget<L> {
             | Self::Bitcoin { target, .. } => target.to_hex(),
             Self::Liquid { target, .. }
             | Self::Rootstock { target, .. }
-            | Self::Citrea { target, .. } => target.to_hex(),
+            | Self::Citrea { target, .. }
+            | Self::Bark { target, .. } => target.to_hex(),
             Self::StarknetWbtc { target, .. } => target.to_string(),
             Self::SolanaWbtc { target, .. } => target.to_string(),
             Self::Licash { target, .. } => target.to_string(),
@@ -521,6 +551,7 @@ impl<L> InvoiceTarget<L> {
             | Self::StarknetWbtc { network, .. }
             | Self::SolanaWbtc { network, .. }
             | Self::Licash { network, .. }
+            | Self::Bark { network, .. }
             | Self::Lightning { network, .. } => network,
         }
     }
@@ -543,6 +574,7 @@ impl<L> InvoiceTarget<L> {
             }
             Self::SolanaWbtc { network, target } => InvoiceTarget::SolanaWbtc { network, target },
             Self::Licash { network, target } => InvoiceTarget::Licash { network, target },
+            Self::Bark { network, target } => InvoiceTarget::Bark { network, target },
             Self::Lightning { network, invoice } => lightning(network, invoice)?,
         })
     }
@@ -714,6 +746,9 @@ pub enum HtlcDescriptor {
         lock: Bytes32,
         target: LicashAddress,
     },
+    /// HTLC VTXOs at a bark server (see `cassis-bark`), each in hex with the
+    /// transactions leading to it. Refund opens after a bitcoin height.
+    Bark { vtxos: Vec<String>, target: PubKey },
 }
 
 impl HtlcDescriptor {
@@ -728,7 +763,8 @@ impl HtlcDescriptor {
             }
             (Self::Liquid { target, .. }, InvoiceTarget::Liquid { target: claim, .. })
             | (Self::Rootstock { target, .. }, InvoiceTarget::Rootstock { target: claim, .. })
-            | (Self::Citrea { target, .. }, InvoiceTarget::Citrea { target: claim, .. }) => {
+            | (Self::Citrea { target, .. }, InvoiceTarget::Citrea { target: claim, .. })
+            | (Self::Bark { target, .. }, InvoiceTarget::Bark { target: claim, .. }) => {
                 target == claim
             }
             (
@@ -1136,6 +1172,9 @@ mod tests {
             "arkade",
             "arkade::mutinynet",
             "arkade::127.0.0.1:7070",
+            "bark",
+            "bark::signet",
+            "bark::127.0.0.1:3535",
             "bitcoin",
             "bitcoin::mutinynet",
             "bitcoin::regtest",
@@ -1166,6 +1205,8 @@ mod tests {
             "liquid::foo",
             "arkade::",
             "arkade::https://operator.example.com",
+            "bark::",
+            "bark::https://ark.example.com",
             "bitcoin::testnet",
             "lightning::testnet",
             "citrea::sepolia",
@@ -1205,6 +1246,7 @@ mod tests {
         assert_eq!(delta("cashu::localhost"), 5);
         assert_eq!(delta("fedimint::fed1q"), 40);
         assert_eq!(delta("arkade::mutinynet"), 20);
+        assert_eq!(delta("bark::signet"), 30 * 60);
         assert_eq!(delta("bitcoin"), 60);
         assert_eq!(delta("liquid::testnet"), 10);
         assert_eq!(delta("rootstock"), 20);
@@ -1240,6 +1282,7 @@ mod tests {
         assert_eq!(wait("cashu::localhost"), 2);
         assert_eq!(wait("fedimint::fed1q"), 10);
         assert_eq!(wait("arkade::mutinynet"), 15);
+        assert_eq!(wait("bark"), 5);
         assert_eq!(wait("bitcoin"), 600);
         assert_eq!(wait("bitcoin::mutinynet"), 30);
         assert_eq!(wait("bitcoin::regtest"), 1);

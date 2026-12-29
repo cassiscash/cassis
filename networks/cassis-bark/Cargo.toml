@@ -1,0 +1,16 @@
+[package]
+name = "cassis-bark"
+edition.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+cassis-core = { workspace = true }
+esplora-client = { workspace = true, features = ["async-https"] }
+redb = { workspace = true }
+rustls = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
+tracing = { workspace = true }
+
+# Bark, Second's Ark wallet.
+bark-wallet = { workspace = true }

@@ -10,12 +10,11 @@
 //!
 //! [networks.arkade]
 //! mnemonic = "twelve words ..."
-//! esplora_url = "https://..."      # chain API of arkade and bitcoin
+//! esplora_url = "https://..."      # chain API of arkade, bark and bitcoin
 //!
 //! [networks.lightning]
 //! mnemonic = "twelve words ..."
 //! lnd = { rest_url = "https://127.0.0.1:8080", tls_cert_path = "...", macaroon_path = "..." }
-//! # or: bark-lightning = {}       # Second's server, or { server_url, esplora_url }
 //! # or: spark-lightning = {}      # Spark wallet; { api_key } on mainnet
 //!
 //! [networks.liquid]
@@ -37,14 +36,11 @@ pub struct Entry {
     /// BIP39 mnemonic (12 or 24 words) of the wallet on this network,
     /// written when it is added.
     pub mnemonic: Option<String>,
-    /// Chain API of `arkade` and `bitcoin`, instead of the public one.
+    /// Chain API of `arkade`, `bark` and `bitcoin`, instead of the public
+    /// one.
     pub esplora_url: Option<String>,
     /// The LND node of a `lightning` network.
     pub lnd: Option<Lnd>,
-    /// The Ark server of a `lightning` network going through
-    /// bark-lightning.
-    #[serde(rename = "bark-lightning")]
-    pub bark_lightning: Option<BarkLightning>,
     /// A `lightning` network going through a Spark lightning wallet.
     #[serde(rename = "spark-lightning")]
     pub spark_lightning: Option<SparkLightning>,
@@ -59,14 +55,6 @@ pub struct Lnd {
     pub rest_url: String,
     pub tls_cert_path: Option<PathBuf>,
     pub macaroon_path: Option<PathBuf>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[cfg_attr(not(feature = "bark-lightning"), allow(dead_code))]
-pub struct BarkLightning {
-    /// Second's server for mainnet and signet when unset.
-    pub server_url: Option<String>,
-    pub esplora_url: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -93,40 +81,14 @@ impl Entry {
         if self.lnd.is_some() {
             return Err(format!("{network}: this build has no LND support"));
         }
-        #[cfg(not(feature = "bark-lightning"))]
-        if self.bark_lightning.is_some() {
-            return Err(format!(
-                "{network}: this build has no bark-lightning support"
-            ));
-        }
         #[cfg(not(feature = "spark-lightning"))]
         if self.spark_lightning.is_some() {
             return Err(format!(
                 "{network}: this build has no spark-lightning support"
             ));
         }
-        #[cfg(feature = "bark-lightning")]
-        let bark_lightning = match &self.bark_lightning {
-            None => None,
-            Some(bark_lightning) => {
-                let default =
-                    cassis_networks::bark_lightning::BarkLightningConfig::default_for(network);
-                Some(cassis_networks::bark_lightning::BarkLightningConfig {
-                    server_url: bark_lightning
-                        .server_url
-                        .clone()
-                        .or_else(|| default.as_ref().map(|d| d.server_url.clone()))
-                        .ok_or_else(|| format!("{network} has no default Ark server"))?,
-                    esplora_url: bark_lightning
-                        .esplora_url
-                        .clone()
-                        .or_else(|| default.as_ref().map(|d| d.esplora_url.clone()))
-                        .ok_or_else(|| format!("{network} has no default Esplora"))?,
-                })
-            }
-        };
         let mut esplora_url = self.esplora_url.clone();
-        if esplora_url.is_none() && matches!(network.kind(), "arkade" | "bitcoin") {
+        if esplora_url.is_none() && matches!(network.kind(), "arkade" | "bark" | "bitcoin") {
             esplora_url = std::env::var("CASSIS_ESPLORA_URL").ok();
         }
         // Over `new`, as `cassis-networks` may have more networks built
@@ -145,10 +107,6 @@ impl Entry {
                     lnd.macaroon_path.clone(),
                 )
             });
-        }
-        #[cfg(feature = "bark-lightning")]
-        {
-            settings.bark_lightning = bark_lightning;
         }
         #[cfg(feature = "spark-lightning")]
         {
@@ -276,8 +234,6 @@ pub struct Fields {
     pub lnd_rest_url: String,
     pub lnd_tls_cert_path: String,
     pub lnd_macaroon_path: String,
-    pub bark_lightning_server_url: String,
-    pub bark_lightning_esplora_url: String,
     pub spark_lightning_api_key: String,
 }
 
@@ -304,8 +260,7 @@ fn inline(pairs: &[(&str, &str)]) -> Item {
 
 /// Write what `fields` say into the table of `id`, adding the network
 /// with a fresh wallet key if it is missing. The way a `lightning`
-/// network goes (`lnd`, `bark-lightning` or `spark-lightning`) is `via`,
-/// else that of its entry.
+/// network goes (`lnd` or `spark-lightning`) is `via`, else that of its entry.
 pub fn set(
     networks: &mut Table,
     id: &NetworkId,
@@ -316,32 +271,18 @@ pub fn set(
     if !table.contains_key("mnemonic") {
         table.insert("mnemonic", toml_edit::value(generate_mnemonic()));
     }
-    let via = via.unwrap_or(if table.contains_key("bark-lightning") {
-        "bark-lightning"
-    } else if table.contains_key("spark-lightning") {
+    let via = via.unwrap_or(if table.contains_key("spark-lightning") {
         "spark-lightning"
     } else {
         "lnd"
     });
     match id.kind() {
-        "arkade" | "bitcoin" => put(table, "esplora_url", &fields.esplora_url),
+        "arkade" | "bark" | "bitcoin" => put(table, "esplora_url", &fields.esplora_url),
         "lightning" if via == "spark-lightning" => {
             table.remove("lnd");
-            table.remove("bark-lightning");
             table.insert(
                 "spark-lightning",
                 inline(&[("api_key", &fields.spark_lightning_api_key)]),
-            );
-        }
-        "lightning" if via == "bark-lightning" => {
-            table.remove("lnd");
-            table.remove("spark-lightning");
-            table.insert(
-                "bark-lightning",
-                inline(&[
-                    ("server_url", &fields.bark_lightning_server_url),
-                    ("esplora_url", &fields.bark_lightning_esplora_url),
-                ]),
             );
         }
         "lightning" => {
@@ -389,11 +330,11 @@ pub type Kind = (&'static str, &'static str);
 /// Every kind of network.
 pub const KINDS: [Kind; 13] = [
     ("arkade", "Arkade"),
+    ("bark", "Bark"),
     ("cashu", "Cashu"),
     ("licash", "Licash"),
     ("liquid", "Liquid"),
     ("lnd", "Lightning (LND)"),
-    ("bark-lightning", "Lightning (bark-lightning)"),
     ("spark-lightning", "Lightning (spark-lightning)"),
     ("fedimint", "Fedimint"),
     ("bitcoin", "Bitcoin"),
@@ -407,11 +348,12 @@ pub const KINDS: [Kind; 13] = [
 pub fn chains(kind: &str) -> &'static [&'static str] {
     match kind {
         "arkade" => &["mainnet", "mutinynet"],
+        "bark" => &["mainnet", "signet"],
         "bitcoin" => &["mainnet", "mutinynet", "regtest"],
         "liquid" | "rootstock" | "citrea" => &["mainnet", "testnet"],
         "starknet-wbtc" => &["mainnet", "sepolia"],
         "solana-wbtc" => &["mainnet"],
-        "lnd" | "bark-lightning" => &["mainnet", "signet", "mutinynet", "regtest"],
+        "lnd" => &["mainnet", "signet", "mutinynet", "regtest"],
         "spark-lightning" => &["mainnet", "regtest"],
         _ => &[],
     }
@@ -461,7 +403,7 @@ pub fn network_id(kind: &str, chain: &str, mint: &str, invite: &str) -> Result<N
                     chains.join(", ")
                 ));
             }
-            let kind = if matches!(kind, "lnd" | "bark-lightning" | "spark-lightning") {
+            let kind = if matches!(kind, "lnd" | "spark-lightning") {
                 "lightning"
             } else {
                 kind

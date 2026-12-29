@@ -6,7 +6,7 @@
 //! ```toml
 //! [networks."cashu::mint.example"]
 //! [networks.arkade]
-//! # esplora_url = "https://..."    # chain API of arkade and bitcoin
+//! # esplora_url = "https://..."    # chain API of arkade, bark and bitcoin
 //!
 //! [admin]
 //! # listen = "127.0.0.1:7981"      # open admin page over HTTP; "" turns it off

@@ -101,7 +101,8 @@ impl SigningMessage {
             | InvoiceTarget::Bitcoin { target, .. } => self.u8(0).raw(&target.0),
             InvoiceTarget::Liquid { target, .. }
             | InvoiceTarget::Rootstock { target, .. }
-            | InvoiceTarget::Citrea { target, .. } => self.u8(1).raw(target.as_bytes()),
+            | InvoiceTarget::Citrea { target, .. }
+            | InvoiceTarget::Bark { target, .. } => self.u8(1).raw(target.as_bytes()),
             InvoiceTarget::Lightning { invoice, .. } => self.u8(2).str(invoice.invoice()),
             InvoiceTarget::SolanaWbtc { target, .. } => self.u8(3).raw(target.as_bytes()),
             InvoiceTarget::StarknetWbtc { target, .. } => self.u8(4).raw(target.as_bytes()),

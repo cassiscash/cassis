@@ -12,8 +12,8 @@ pub use wallet::{Address, Balance, Can, Done, Op, Then, Wallet};
 
 #[cfg(feature = "arkade")]
 pub use cassis_arkade as arkade;
-#[cfg(feature = "bark-lightning")]
-pub use cassis_bark_lightning as bark_lightning;
+#[cfg(feature = "bark")]
+pub use cassis_bark as bark;
 #[cfg(feature = "bitcoin")]
 pub use cassis_bitcoin as bitcoin;
 #[cfg(feature = "cashu")]
@@ -46,16 +46,13 @@ pub struct NetworkSettings {
     pub mnemonic: Mnemonic,
     /// Private directory of the network's wallet (see [`network_dir`]).
     pub dir: PathBuf,
-    /// Chain API instead of the public one, for `arkade` and `bitcoin`
-    /// (regtest has none).
+    /// Chain API instead of the public one, for `arkade`, `bark` and
+    /// `bitcoin` (regtest and other bark servers have none).
     pub esplora_url: Option<String>,
     /// The LND node a `lightning` network goes through, unless
-    /// `bark-lightning` or `spark-lightning`.
+    /// `spark-lightning`.
     #[cfg(feature = "lightning")]
     pub lnd: Option<cassis_lnd::LndConfig>,
-    /// The Ark server a `lightning` network goes through instead of LND.
-    #[cfg(feature = "bark-lightning")]
-    pub bark_lightning: Option<cassis_bark_lightning::BarkLightningConfig>,
     /// The Spark wallet a `lightning` network goes through instead of LND.
     #[cfg(feature = "spark-lightning")]
     pub spark_lightning: Option<cassis_spark_lightning::SparkLightningConfig>,
@@ -63,7 +60,7 @@ pub struct NetworkSettings {
 
 impl NetworkSettings {
     /// Settings with nothing but a wallet: no chain API of its own, and
-    /// no LND, Ark server or Spark wallet.
+    /// no LND or Spark wallet.
     pub fn new(mnemonic: Mnemonic, dir: PathBuf) -> Self {
         Self {
             mnemonic,
@@ -71,8 +68,6 @@ impl NetworkSettings {
             esplora_url: None,
             #[cfg(feature = "lightning")]
             lnd: None,
-            #[cfg(feature = "bark-lightning")]
-            bark_lightning: None,
             #[cfg(feature = "spark-lightning")]
             spark_lightning: None,
         }
@@ -97,13 +92,13 @@ pub fn network_dir(root: &Path, network: &NetworkId) -> PathBuf {
 }
 
 /// Whether this build has the kind of network named `kind`: a network
-/// kind, or `lnd`, `bark-lightning` or `spark-lightning` for the ways of
-/// being on `lightning`.
+/// kind, or `lnd` or `spark-lightning` for the ways of being on
+/// `lightning`.
 #[allow(clippy::match_like_matches_macro)]
 pub fn built(kind: &str) -> bool {
     match kind {
         "arkade" => cfg!(feature = "arkade"),
-        "bark-lightning" => cfg!(feature = "bark-lightning"),
+        "bark" => cfg!(feature = "bark"),
         "bitcoin" => cfg!(feature = "bitcoin"),
         "cashu" => cfg!(feature = "cashu"),
         "citrea" => cfg!(feature = "citrea"),
@@ -182,6 +177,18 @@ pub async fn open_wallet(
             .await?,
             Wallet::Arkade,
         ),
+        #[cfg(feature = "bark")]
+        "bark" => with_wallet(
+            cassis_bark::BarkAdapter::open(
+                network.clone(),
+                mnemonic,
+                dir,
+                settings.esplora_url.as_deref(),
+                span,
+            )
+            .await?,
+            Wallet::Bark,
+        ),
         #[cfg(feature = "rootstock")]
         "rootstock" => with_wallet(
             cassis_rootstock::RootstockAdapter::open(network.clone(), mnemonic, span)?,
@@ -212,45 +219,22 @@ pub async fn open_wallet(
             cassis_licash::LicashAdapter::open(network.clone(), mnemonic, dir, span).await?,
             Wallet::Licash,
         ),
-        #[cfg(any(
-            feature = "lightning",
-            feature = "bark-lightning",
-            feature = "spark-lightning"
-        ))]
+        #[cfg(any(feature = "lightning", feature = "spark-lightning"))]
         "lightning" => open_lightning(network, settings, span).await?,
         kind => return Err(format!("this build has no '{kind}' support")),
     };
     Ok((opened, wallet))
 }
 
-/// A `lightning` network goes through bark-lightning when it has an Ark
-/// server, through spark-lightning when it has a Spark wallet, else
-/// through LND.
-#[cfg(any(
-    feature = "lightning",
-    feature = "bark-lightning",
-    feature = "spark-lightning"
-))]
+/// A `lightning` network goes through spark-lightning when it has a Spark
+/// wallet, else through LND.
+#[cfg(any(feature = "lightning", feature = "spark-lightning"))]
 #[allow(unused_variables, unreachable_code)]
 async fn open_lightning(
     network: &NetworkId,
     settings: &NetworkSettings,
     span: &Span,
 ) -> Result<(Arc<dyn Network>, Wallet), String> {
-    #[cfg(feature = "bark-lightning")]
-    if let Some(bark_lightning) = &settings.bark_lightning {
-        return Ok(with_wallet(
-            cassis_bark_lightning::BarkLightningAdapter::open(
-                network.clone(),
-                &settings.mnemonic,
-                &settings.dir,
-                bark_lightning,
-                span,
-            )
-            .await?,
-            Wallet::BarkLightning,
-        ));
-    }
     #[cfg(feature = "spark-lightning")]
     if let Some(spark_lightning) = &settings.spark_lightning {
         return Ok(with_wallet(
@@ -267,15 +251,16 @@ async fn open_lightning(
     }
     #[cfg(feature = "lightning")]
     {
-        let lnd = settings.lnd.clone().ok_or(
-            "lightning needs an LND node, an Ark server (bark-lightning) or spark-lightning",
-        )?;
+        let lnd = settings
+            .lnd
+            .clone()
+            .ok_or("lightning needs an LND node or spark-lightning")?;
         return Ok(with_wallet(
             cassis_lnd::LndAdapter::open(network.clone(), lnd, span).await?,
             Wallet::Lnd,
         ));
     }
     Err(format!(
-        "{network} needs an Ark server or spark-lightning: this build has no LND support"
+        "{network} needs spark-lightning: this build has no LND support"
     ))
 }

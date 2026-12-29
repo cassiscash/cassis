@@ -11,7 +11,7 @@
 //! mnemonic = "twelve words ..."    # wallet on this network, 12 or 24 words, written when added
 //! [networks.arkade]
 //! mnemonic = "twelve words ..."
-//! # esplora_url = "https://..."    # chain API of arkade and bitcoin
+//! # esplora_url = "https://..."    # chain API of arkade, bark and bitcoin
 //!
 //! [terms]                          # all optional, in seconds
 //! # max_final_timeout_secs = 2592000

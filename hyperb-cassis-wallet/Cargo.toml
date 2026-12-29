@@ -8,7 +8,7 @@ description = "A hyperb interface to manage Cassis wallets: add networks to a co
 [features]
 default = []
 arkade = ["cassis-networks/arkade"]
-bark-lightning = ["cassis-networks/bark-lightning"]
+bark = ["cassis-networks/bark"]
 bitcoin = ["cassis-networks/bitcoin"]
 cashu = ["cassis-networks/cashu"]
 fedimint = ["cassis-networks/fedimint"]
@@ -20,7 +20,7 @@ citrea = ["cassis-networks/citrea"]
 solana-wbtc = ["cassis-networks/solana-wbtc"]
 spark-lightning = ["cassis-networks/spark-lightning"]
 starknet-wbtc = ["cassis-networks/starknet-wbtc"]
-all = ["arkade", "bark-lightning", "bitcoin", "cashu", "fedimint", "licash", "lightning", "liquid", "rootstock", "citrea", "solana-wbtc", "spark-lightning", "starknet-wbtc"]
+all = ["arkade", "bark", "bitcoin", "cashu", "fedimint", "licash", "lightning", "liquid", "rootstock", "citrea", "solana-wbtc", "spark-lightning", "starknet-wbtc"]
 
 [dependencies]
 cassis-core = { workspace = true }

@@ -43,8 +43,6 @@ pub fn new_network_draft() -> (String, Value) {
             "lnd_rest_url": "",
             "lnd_tls_cert_path": "",
             "lnd_macaroon_path": "",
-            "bark_lightning_server_url": "",
-            "bark_lightning_esplora_url": "",
             "spark_lightning_api_key": "",
         }),
     )
@@ -57,15 +55,12 @@ pub fn entry_draft(entry: &Entry) -> Value {
             .unwrap_or_default()
     };
     let lnd = entry.lnd.as_ref();
-    let bark_lightning = entry.bark_lightning.as_ref();
     let spark_lightning = entry.spark_lightning.as_ref();
     json!({
         "esplora_url": entry.esplora_url.clone().unwrap_or_default(),
         "lnd_rest_url": lnd.map(|lnd| lnd.rest_url.clone()).unwrap_or_default(),
         "lnd_tls_cert_path": lnd.map(|lnd| path(&lnd.tls_cert_path)).unwrap_or_default(),
         "lnd_macaroon_path": lnd.map(|lnd| path(&lnd.macaroon_path)).unwrap_or_default(),
-        "bark_lightning_server_url": bark_lightning.and_then(|bark_lightning| bark_lightning.server_url.clone()).unwrap_or_default(),
-        "bark_lightning_esplora_url": bark_lightning.and_then(|bark_lightning| bark_lightning.esplora_url.clone()).unwrap_or_default(),
         "spark_lightning_api_key": spark_lightning.and_then(|spark_lightning| spark_lightning.api_key.clone()).unwrap_or_default(),
     })
 }
@@ -91,8 +86,6 @@ pub fn fields(args: &Args) -> Fields {
         lnd_rest_url: args.text("lnd_rest_url"),
         lnd_tls_cert_path: args.text("lnd_tls_cert_path"),
         lnd_macaroon_path: args.text("lnd_macaroon_path"),
-        bark_lightning_server_url: args.text("bark_lightning_server_url"),
-        bark_lightning_esplora_url: args.text("bark_lightning_esplora_url"),
         spark_lightning_api_key: args.text("spark_lightning_api_key"),
     }
 }
@@ -518,15 +511,6 @@ fn details(id: &str, entry: &Entry, slot: &Slot) -> Vec<Node> {
             entry.lnd.as_ref().and_then(|lnd| path(&lnd.macaroon_path)),
         ),
         summary(
-            "Ark server (bark-lightning)",
-            entry.bark_lightning.as_ref().map(|bark_lightning| {
-                bark_lightning
-                    .server_url
-                    .clone()
-                    .unwrap_or("Second's".into())
-            }),
-        ),
-        summary(
             "Spark lightning wallet",
             entry.spark_lightning.as_ref().map(|spark_lightning| {
                 if spark_lightning.api_key.is_some() {
@@ -639,11 +623,10 @@ fn edit_fields(id: &str, entry: &Entry) -> Vec<Node> {
     let el = |part: &str| format!("hw/{id}/details/{part}");
     let d = |field: &str| format!("hw.{}.{field}", network_draft(id));
     match id.split_once("::").map_or(id, |(kind, _)| kind) {
-        "arkade" | "bitcoin" => vec![
+        "arkade" | "bark" | "bitcoin" => vec![
             field(el("esplora_url"), "Esplora URL", &d("esplora_url"))
                 .placeholder("the public one"),
         ],
-        "lightning" if entry.bark_lightning.is_some() => bark_lightning_fields(&el, &d),
         "lightning" if entry.spark_lightning.is_some() => spark_lightning_fields(&el, &d),
         "lightning" => lnd_fields(&el, &d),
         _ => Vec::new(),
@@ -662,23 +645,6 @@ fn lnd_fields(el: &dyn Fn(&str) -> String, d: &dyn Fn(&str) -> String) -> Vec<No
         .placeholder("/path/to/tls.cert"),
         field(el("lnd_macaroon_path"), "Macaroon", &d("lnd_macaroon_path"))
             .placeholder("/path/to/admin.macaroon"),
-    ]
-}
-
-fn bark_lightning_fields(el: &dyn Fn(&str) -> String, d: &dyn Fn(&str) -> String) -> Vec<Node> {
-    vec![
-        field(
-            el("bark_lightning_server_url"),
-            "Ark server",
-            &d("bark_lightning_server_url"),
-        )
-        .placeholder("Second's server"),
-        field(
-            el("bark_lightning_esplora_url"),
-            "Esplora URL",
-            &d("bark_lightning_esplora_url"),
-        )
-        .placeholder("the default one"),
     ]
 }
 
@@ -737,14 +703,13 @@ fn new_network(kinds: &[config::Kind]) -> Node {
             "fedimint" => {
                 vec![field(el("invite"), "Invite code", &d("invite")).placeholder("fed1…")]
             }
-            "arkade" | "bitcoin" => {
+            "arkade" | "bark" | "bitcoin" => {
                 vec![
                     field(el("esplora_url"), "Esplora URL", &d("esplora_url"))
                         .placeholder("the public one"),
                 ]
             }
             "lnd" => lnd_fields(&el, &d),
-            "bark-lightning" => bark_lightning_fields(&el, &d),
             "spark-lightning" => spark_lightning_fields(&el, &d),
             _ => Vec::new(),
         };

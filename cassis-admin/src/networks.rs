@@ -346,7 +346,8 @@ pub struct NetworkConfig {
     /// BIP39 mnemonic (12 or 24 words) of the wallet on this network,
     /// written when it is added.
     pub mnemonic: Option<String>,
-    /// Chain API of `arkade` and `bitcoin`, instead of the public one.
+    /// Chain API of `arkade`, `bark` and `bitcoin`, instead of the public
+    /// one.
     pub esplora_url: Option<String>,
     /// Not opened, until enabled again: the wallet and its key stay.
     #[serde(default)]

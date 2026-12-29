@@ -103,7 +103,7 @@ upfront fees are not part of the HTLC amounts.
 | Lightning                         | 2 sat    | 0        | 0        |
 | Cashu                             | 1 sat    | 0        | 0        |
 | Licash                            | 1 sat    | 1 sat    | 0        |
-| Fedimint, Arkade                  | 0        | 0        | 0        |
+| Fedimint, Arkade, Bark            | 0        | 0        | 0        |
 
 The defaults are the claim cost of `from` for `conditional_incoming_fee`,
 the funding and refund costs of `to` for `upfront_always_outgoing_fee`
@@ -216,7 +216,7 @@ section lists, with these rules:
 | Tag    | Value                                                  | Networks                         |
 |--------|--------------------------------------------------------|----------------------------------|
 | `0x00` | 32 bytes: x-only secp256k1 key                         | Cashu, Fedimint, Arkade, Bitcoin |
-| `0x01` | 33 bytes: compressed secp256k1 key                     | Liquid, Rootstock, Citrea        |
+| `0x01` | 33 bytes: compressed secp256k1 key                     | Liquid, Rootstock, Citrea, Bark  |
 | `0x02` | `str`: a BOLT11 hold invoice                           | Lightning                        |
 | `0x03` | 32 bytes: Ed25519 key (a Solana address)               | WBTC on Solana                   |
 | `0x04` | 32 bytes: big-endian Starknet account address          | WBTC on Starknet                 |
@@ -414,6 +414,7 @@ verify it.
 - WBTC on Starknet
 - WBTC on Solana
 - Arkade
+- Bark (HTLC VTXOs, whole in the descriptor)
 - Cashu
 - Fedimint
 - Licash (hash locks at a hub)

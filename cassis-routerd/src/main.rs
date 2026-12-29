@@ -19,7 +19,7 @@
 
 #[cfg(not(any(
     feature = "arkade",
-    feature = "bark-lightning",
+    feature = "bark",
     feature = "bitcoin",
     feature = "cashu",
     feature = "fedimint",

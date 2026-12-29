@@ -3,8 +3,9 @@ name = "cassis-preimage-server"
 edition.workspace = true
 
 [features]
-default = ["arkade", "bitcoin", "cashu", "fedimint", "liquid", "rootstock", "citrea", "solana-wbtc", "starknet-wbtc"]
+default = ["arkade", "bark", "bitcoin", "cashu", "fedimint", "liquid", "rootstock", "citrea", "solana-wbtc", "starknet-wbtc"]
 arkade = ["cassis-networks/arkade"]
+bark = ["cassis-networks/bark"]
 bitcoin = ["cassis-networks/bitcoin"]
 cashu = ["cassis-networks/cashu"]
 fedimint = ["cassis-networks/fedimint"]

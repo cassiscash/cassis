@@ -6,7 +6,7 @@ edition.workspace = true
 # for the binaries that run Cassis nodes (cassis-wallet, cassis-routerd).
 [features]
 arkade = ["dep:cassis-arkade"]
-bark-lightning = ["dep:cassis-bark-lightning"]
+bark = ["dep:cassis-bark"]
 bitcoin = ["dep:cassis-bitcoin"]
 cashu = ["dep:cassis-cashu"]
 citrea = ["dep:cassis-citrea"]
@@ -24,7 +24,7 @@ cassis-core = { workspace = true }
 tracing = { workspace = true }
 
 cassis-arkade = { workspace = true, optional = true }
-cassis-bark-lightning = { workspace = true, optional = true }
+cassis-bark = { workspace = true, optional = true }
 cassis-bitcoin = { workspace = true, optional = true }
 cassis-cashu = { workspace = true, optional = true }
 cassis-citrea = { workspace = true, optional = true }
