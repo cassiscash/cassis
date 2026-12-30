@@ -156,10 +156,10 @@ cassis-spark = { path = "networks/cassis-spark" }
 cassis-spark-lightning = { path = "networks/cassis-spark-lightning" }
 cassis-licash = { path = "networks/cassis-licash" }
 
-# Licash, from the clone next to this repository.
-licash = { path = "../licash/crates/licash" }
-licash-api = { path = "../licash/crates/licash-api" }
-licash-wallet = { path = "../licash/crates/licash-wallet" }
+# Licash, with the wallet integration this workspace needs.
+licash = { git = "https://github.com/andunieee/licash.git", rev = "71aa5dd412d482364628aae41a13c5b9293c2ddb" }
+licash-api = { git = "https://github.com/andunieee/licash.git", rev = "71aa5dd412d482364628aae41a13c5b9293c2ddb" }
+licash-wallet = { git = "https://github.com/andunieee/licash.git", rev = "71aa5dd412d482364628aae41a13c5b9293c2ddb" }
 
 # Second's Ark wallet. HTLCs between users need 0.9.2. Without its `sqlite`,
 # as only one version of that can be linked and Breez's SDK has another.

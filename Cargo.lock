@@ -8491,6 +8491,7 @@ dependencies = [
 [[package]]
 name = "licash"
 version = "0.0.1"
+source = "git+https://github.com/andunieee/licash.git?rev=71aa5dd412d482364628aae41a13c5b9293c2ddb#71aa5dd412d482364628aae41a13c5b9293c2ddb"
 dependencies = [
  "bincode",
  "bitcoin",
@@ -8508,6 +8509,7 @@ dependencies = [
 [[package]]
 name = "licash-api"
 version = "0.0.1"
+source = "git+https://github.com/andunieee/licash.git?rev=71aa5dd412d482364628aae41a13c5b9293c2ddb#71aa5dd412d482364628aae41a13c5b9293c2ddb"
 dependencies = [
  "hex",
  "licash",
@@ -8519,6 +8521,7 @@ dependencies = [
 [[package]]
 name = "licash-blockdn"
 version = "0.0.1"
+source = "git+https://github.com/andunieee/licash.git?rev=71aa5dd412d482364628aae41a13c5b9293c2ddb#71aa5dd412d482364628aae41a13c5b9293c2ddb"
 dependencies = [
  "bitcoin",
  "licash",
@@ -8530,6 +8533,7 @@ dependencies = [
 [[package]]
 name = "licash-onchain"
 version = "0.0.1"
+source = "git+https://github.com/andunieee/licash.git?rev=71aa5dd412d482364628aae41a13c5b9293c2ddb#71aa5dd412d482364628aae41a13c5b9293c2ddb"
 dependencies = [
  "bitcoin",
  "licash",
@@ -8541,6 +8545,7 @@ dependencies = [
 [[package]]
 name = "licash-store"
 version = "0.0.1"
+source = "git+https://github.com/andunieee/licash.git?rev=71aa5dd412d482364628aae41a13c5b9293c2ddb#71aa5dd412d482364628aae41a13c5b9293c2ddb"
 dependencies = [
  "rusqlite",
  "thiserror 1.0.69",
@@ -8550,6 +8555,7 @@ dependencies = [
 [[package]]
 name = "licash-wallet"
 version = "0.0.1"
+source = "git+https://github.com/andunieee/licash.git?rev=71aa5dd412d482364628aae41a13c5b9293c2ddb#71aa5dd412d482364628aae41a13c5b9293c2ddb"
 dependencies = [
  "bitcoin",
  "chacha20poly1305",
