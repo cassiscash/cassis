@@ -134,6 +134,9 @@ credits reflect: `payments`, the hashes it paid to buy credits, and
 A PREPARE the router accepts answers with:
 
 - `target`: what the incoming HTLC locks to;
+- `incoming_delta_secs`: the margin the router needs as the payee of a
+  credit purchase on that network, without the outgoing lag its announced
+  margin includes. When missing, the default of the network's kind;
 - `upfront`, an object with:
   - `always_outgoing_fee_msat`: what EXECUTE will charge whatever comes
     of the hop, at most the announced;
@@ -173,7 +176,8 @@ within an hour of the payment succeeding. More than that is no fault.
 
 To buy credits the payer pays the router an invoice it builds itself:
 direct, unsigned, payable at the PREPARE `target` (any network but
-Lightning, whose targets are per payment), under `payment_hash`,
+Lightning, whose targets are per payment) with the PREPARE
+`incoming_delta_secs` as its margin, under `payment_hash`,
 for the amount it chooses, with the metadata
 
 ```

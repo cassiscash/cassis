@@ -932,6 +932,10 @@ pub struct UpfrontCharge {
 pub struct Prepared {
     /// What the hop's incoming HTLC must be locked to.
     pub target: InvoiceTarget,
+    /// The margin the router needs to be paid upfront credits there, like
+    /// [`InvoiceNetwork::incoming_delta_secs`].
+    #[serde(default)]
+    pub incoming_delta_secs: Option<u64>,
     /// What EXECUTE charges from the payer's upfront credits, and how
     /// they stand.
     pub upfront: UpfrontTerms,

@@ -1406,11 +1406,7 @@ fn upfront_invoice(
             expires_at: unix_now() + UPFRONT_INVOICE_SECS,
             networks: vec![InvoiceNetwork {
                 target: prepared.target.clone(),
-                // Use the hop's announced margin, which includes its incoming
-                // network's own. Falling back to the network kind's default can
-                // be far too long for a server with shorter VTXOs (Bark signet:
-                // 180+ blocks vs its 144-block VTXO lifetime).
-                incoming_delta_secs: Some(hop.incoming_delta_secs),
+                incoming_delta_secs: prepared.incoming_delta_secs,
             }],
             description: Some("upfront credits".into()),
             metadata: Some(metadata),

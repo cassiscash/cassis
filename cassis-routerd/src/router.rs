@@ -607,6 +607,7 @@ impl Router {
                 });
                 let answer = Prepared {
                     target,
+                    incoming_delta_secs: Some(incoming.incoming_delta_secs()),
                     upfront: UpfrontTerms {
                         always_outgoing_fee_msat: upfront_always_outgoing_fee_msat,
                         failure_fee_msat: upfront_failure_fee_msat,
