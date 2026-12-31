@@ -26,14 +26,16 @@ pay() { # <label> <payer> <from> <payee> <msat> <to>
 
 balances() {
   for pair in "r1 $M1" "r1 $M2" "r2 $M2" "r2 $R" "r3 $R" "r3 $F" "r4 $F" "r4 $A" "r5 $A" "r5 $AL" \
-    "r6 $M2" "r6 $MM" "r7 $AL" "r7 $M2"; do
+    "r6 $M2" "r6 $MM" "r7 $AL" "r7 $M2" "r8 $M1" "r8 $C" "r9 $C" "r9 $SN" \
+    "r10 $M1" "r10 $L" "r11 $M1" "r11 $B" "r12 $M1" "r12 $SP"; do
     read -r node network <<< "$pair"
     printf '%s %s: ' "$node" "${network:0:28}"
     "$S/node.sh" balance "$node" "$network" 2>&1 | tr '\n' ' '
     echo
   done
   for spec in "alice cashu $M1" "bob cashu $M2" "carol rootstock $R" "dave fedimint $F" \
-    "erin arkade $A" "frank arkade $AL" "grace cashu $MM" "henry arkade $AL"; do
+    "erin arkade $A" "frank arkade $AL" "grace cashu $MM" "henry arkade $AL" \
+    "ivan citrea $C" "lara licash $L" "bruno bark $B" "sara spark $SP"; do
     read -r node kind network <<< "$spec"
     printf '%s %s: ' "$node" "${network:0:28}"
     cassis "$node" "$kind" --network "$network" balance 2> /dev/null | tail -1

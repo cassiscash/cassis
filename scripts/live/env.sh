@@ -24,8 +24,23 @@ C="citrea::testnet"
 SN="starknet-wbtc::sepolia"
 A="$MUTINYNET_ARKADE"
 AL="arkade::127.0.0.1:7070"
+# Test-money networks added to the live routes:
+# a licash hub we run locally on mutinynet's esplora, Second's signet
+# ark server, and Spark's regtest deployment.
+L="licash::127.0.0.1:8338"
+B="bark::signet"
+SP="spark::regtest"
 # Our federation, known once it ran DKG (scripts/live/fedimint.sh).
 fedimint_network() { echo "fedimint::$(tr -d '[:space:]' < "$LIVE/fedimint/invite-code")"; }
+
+# Licash hub and wallet binaries, from a licash checkout (or on PATH).
+LICASH_SRC="${LICASH_SRC:-$WORKSPACE/../licash}"
+LICASH_HUB="${LICASH_HUB:-$(command -v licash-hub || echo "$LICASH_SRC/apps/target/debug/licash-hub")}"
+LICASH_WALLET="${LICASH_WALLET:-$(command -v licash-wallet || echo "$LICASH_SRC/apps/target/debug/licash-wallet")}"
+
+# cassis-gateway-multi, the multi-payee gateway in the checkout beside
+# this one (or on PATH).
+CASSIS_GATEWAY_MULTI="${CASSIS_GATEWAY_MULTI:-$(command -v cassis-gateway-multi || echo "$WORKSPACE/../cassis_gateway_multi/target/debug/cassis-gateway-multi")}"
 
 # Private relay for route announcements (scripts/live/relay.sh).
 RELAY_PORT=10547
@@ -64,11 +79,30 @@ cassis() {
   "$CASSIS_WALLET" --home "$LIVE/nodes/$name" "$@"
 }
 
+# Add <network> to daemon <name> through its admin interface, unless its
+# config already has it: `network.add` takes the network as the kind and
+# chain, mint (or licash hub) or invite code its form asks for.
+network_add() {
+  local name="$1" id="$2" kind param="" chain="" mint="" invite=""
+  local config="$LIVE/nodes/$name/config.toml"
+  kind="${id%%::*}"
+  [[ "$id" == *::* ]] && param="${id#*::}"
+  grep -qF "[networks.\"$id\"]" "$config" && return 0
+  grep -qxF "[networks.$id]" "$config" && return 0
+  case "$kind" in
+    cashu|licash) mint="$param" ;;
+    fedimint) invite="$param" ;;
+    *) chain="$param" ;;
+  esac
+  admin_act "$name" network.add "{\"draft\":\"new_network\",\"kind\":\"$kind\",\"chain\":\"$chain\",\"mint\":\"$mint\",\"invite\":\"$invite\"}"
+}
+
 # The loopback port of a daemon's admin interface: all of them default
 # to the same few, and one that finds its port taken keeps running without.
 admin_port() {
   case "$1" in
     gateway) echo 7980 ;;
+    gateway-multi) echo 7982 ;;
     preimage) echo 7981 ;;
     r[0-9]*) echo $((7100 + ${1#r})) ;;
     *) echo "$1: no admin port for that name" >&2; return 1 ;;
@@ -95,7 +129,7 @@ start_daemon() {
     return 1
   fi
   mkdir -p "$LIVE/nodes/$name"
-  nohup "$binary" "$flag" "$LIVE/nodes/$name" >> "$log" 2>&1 &
+  setsid nohup "$binary" "$flag" "$LIVE/nodes/$name" >> "$log" 2>&1 &
   echo $! > "$pidfile"
   until (: < "/dev/tcp/127.0.0.1/$port") 2> /dev/null; do
     if ! running "$name" || [ "$waited" -ge 600 ]; then
@@ -117,7 +151,14 @@ function fail(message) { throw new Error(message); }
 function act(name, payload) {
   const result = /^(network|wallet)\./.test(name) ? "hw/result" : "result";
   action(name, payload);
-  const notice = wait(m => m.kind == "element" && m.id == result).element.attrs;
+  // The page often updates inside action(), before wait() starts listening.
+  sleep(100);
+  let notice = element(result);
+  if (!notice) {
+    notice = wait(m => m.kind == "element" && m.id == result).element.attrs;
+  } else {
+    notice = notice.attrs;
+  }
   if (notice.variant == "failure") fail(name + ": " + notice.text);
   return notice.text;
 }

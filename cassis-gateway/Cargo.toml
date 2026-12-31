@@ -3,7 +3,7 @@ name = "cassis-gateway"
 edition.workspace = true
 
 [features]
-default = ["arkade", "bark", "bitcoin", "cashu", "fedimint", "liquid", "rootstock", "citrea", "solana-wbtc", "spark", "starknet-wbtc"]
+default = ["arkade", "bark", "bitcoin", "cashu", "fedimint", "liquid", "rootstock", "citrea", "solana-wbtc", "starknet-wbtc"]
 arkade = ["cassis-networks/arkade", "hyperb-cassis-wallet/arkade"]
 bark = ["cassis-networks/bark", "hyperb-cassis-wallet/bark"]
 bitcoin = ["cassis-networks/bitcoin", "hyperb-cassis-wallet/bitcoin"]

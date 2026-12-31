@@ -187,8 +187,9 @@ impl BarkAdapter {
         };
         debug!(
             parent: &adapter.span,
-            "bark wallet ready: server={server_url} exit={} blocks",
-            adapter.exit_blocks
+            "bark wallet ready: server={server_url} exit={} blocks, board confirmations {}",
+            adapter.exit_blocks,
+            ark_info.required_board_confirmations
         );
         Ok(adapter)
     }

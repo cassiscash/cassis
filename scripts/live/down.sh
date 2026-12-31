@@ -7,6 +7,7 @@ S="$LIVE_SCRIPTS"
 for pidfile in "$LIVE"/nodes/*.pid; do
   [ -e "$pidfile" ] && "$S/node.sh" stop "$(basename "$pidfile" .pid)"
 done
+"$S/licash.sh" stop
 "$S/arkd.sh" stop
 "$S/fedimint.sh" stop
 "$S/mint.sh" stop 1

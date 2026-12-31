@@ -121,6 +121,25 @@ impl<T: Transport> LicashAdapter<T> {
         &self.hub_url
     }
 
+    /// The licash address of this wallet at its hub.
+    pub fn address(&self) -> cassis_core::LicashAddress {
+        self.address
+    }
+
+    /// Take the notes the mint lock `lock` at this hub pays this wallet,
+    /// revealing `preimage`. Returns the amount received, in msat.
+    pub async fn claim_lock(&self, lock: &str, preimage: &str) -> Result<u64, String> {
+        let preimage: Bytes32 = preimage
+            .parse()
+            .map_err(|e| format!("invalid preimage: {e}"))?;
+        let received = self
+            .wallet
+            .claim(&self.hub_url, lock.trim(), &preimage.0)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(received.amount.msat())
+    }
+
     /// Notes spendable at the hub, in msat.
     pub fn balance_msat(&self) -> Result<u64, String> {
         Ok(self.balance()?.0)

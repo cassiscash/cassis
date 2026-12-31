@@ -384,7 +384,7 @@ impl Wallet {
             #[cfg(feature = "fedimint")]
             Wallet::Fedimint(_) => Vec::new(),
             #[cfg(feature = "licash")]
-            Wallet::Licash(_) => Vec::new(),
+            Wallet::Licash(ref w) => vec![address("Licash", w.address().to_string())],
             #[cfg(feature = "liquid")]
             Wallet::Liquid(ref w) => vec![address(
                 "Liquid",
@@ -536,7 +536,15 @@ impl Wallet {
                 ))
                 .with("Licash bearer note", w.make_bearer(msat(amount_sat)).await?)),
                 Op::Redeem { token } => {
-                    let received = w.take_bearer(&token).await?;
+                    // A mint lock claim is `lock:<lock id>:<preimage>`;
+                    // anything else is a bearer note.
+                    let received = match token.strip_prefix("lock:") {
+                        Some(rest) => match rest.split_once(':') {
+                            Some((lock, preimage)) => w.claim_lock(lock, preimage).await?,
+                            None => return Err("expected lock:<id>:<preimage>".into()),
+                        },
+                        None => w.take_bearer(&token).await?,
+                    };
                     Ok(Done::said(format!("Received {received} msat")))
                 }
                 _ => unsupported(),

@@ -39,6 +39,13 @@ router_networks() {
     r7) echo "$AL $M2" ;;
     r8) echo "$M1 $C" ;;
     r9) echo "$C $SN" ;;
+    r10) echo "$M1 $L" ;;
+    r11) echo "$M1 $B" ;;
+    r12) echo "$M1 $SP" ;;
+    r13) echo "$M2 $L" ;;
+    r14) echo "$M2 $B" ;;
+    r15) echo "$M2 $SP" ;;
+    r16) echo "$M2 $C" ;;
     *) echo "$1: not in router_networks" >&2; return 1 ;;
   esac
 }
@@ -54,7 +61,14 @@ route_extras() {
 # all. Its networks' keys are written to the config as they are added.
 write_config() {
   local name="$1" config="$LIVE/nodes/$1/config.toml" seed
-  [ -f "$config" ] && return 0
+  if [ -f "$config" ]; then
+    # Configs written before fees were renamed to conditional_*.
+    sed -i \
+      -e 's/^fee_base_msat = /conditional_incoming_fee_msat = /' \
+      -e 's/^fee_ppm = /conditional_relative_fee_ppm = /' \
+      "$config"
+    return 0
+  fi
   seed="$(cassis "$name" seed 2> /dev/null)"
   (
     umask 077
@@ -66,23 +80,6 @@ nostr_relays = ["$RELAY"]
 listen = "127.0.0.1:$(admin_port "$name")"
 TOML
   )
-}
-
-# Add <network> to router <name> through its admin interface, unless its
-# config already has it: `network.add` takes the network as the kind and
-# chain, mint or invite code its form asks for.
-network_add() {
-  local name="$1" id="$2" kind param="" chain="" mint="" invite=""
-  kind="${id%%::*}"
-  [[ "$id" == *::* ]] && param="${id#*::}"
-  grep -qF "[networks.\"$id\"]" "$LIVE/nodes/$name/config.toml" && return 0
-  grep -qxF "[networks.$id]" "$LIVE/nodes/$name/config.toml" && return 0
-  case "$kind" in
-    cashu) mint="$param" ;;
-    fedimint) invite="$param" ;;
-    *) chain="$param" ;;
-  esac
-  admin_act "$name" network.add "{\"draft\":\"new_network\",\"kind\":\"$kind\",\"chain\":\"$chain\",\"mint\":\"$mint\",\"invite\":\"$invite\"}"
 }
 
 route() {

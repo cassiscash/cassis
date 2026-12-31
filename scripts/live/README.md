@@ -18,6 +18,10 @@ ledgers below.
 | our arkade operator | `arkade::127.0.0.1:7070` | us, `arkd-light` on mutinynet esplora | arknotes via `arkd.sh give` |
 | public arkade operator | `arkade::mutinynet` | public | boarding + `onboard` |
 | Rootstock testnet | `rootstock::testnet` | public node | `funder.sh send-rbtc` |
+| Citrea testnet | `citrea::testnet` | public node | cBTC from its faucet to a wallet's address |
+| local licash hub | `licash::127.0.0.1:8338` | us, `licash-hub` following mutinynet esplora | `licash.sh fund` (free mint to a node) |
+| Bark signet | `bark::signet` | Second's Ark server (`ark.signet.2nd.dev`) | signet sats to its on-chain address, then `bark.sh onboard` |
+| Spark regtest | `spark::regtest` | Lightspark/Breez's test deployment | Spark regtest sats to its Spark address |
 
 Lightning (two LND nodes on mutinynet) is not covered yet: LND has no
 esplora backend (only the unmerged lnd#10538), and neutrino rejects
@@ -33,6 +37,7 @@ tmp/live/nodes/<name>.log|.pid   daemons running in the background
 tmp/live/mint<n>/        local cdk-mintd
 tmp/live/fedimint/       our fedimintd (invite-code here)
 tmp/live/arkd/           our arkd-light
+tmp/live/licash/         our licash hub, its seed and database
 tmp/live/cdk-cli/        cdk-cli wallet used to mint test ecash
 ```
 
@@ -46,17 +51,26 @@ node's home):
 | `mint.sh` | local mints; `fund` (free ecash), `fund-external` (real mints) |
 | `fedimint.sh` | our federation: `start` (runs DKG through the guardian UI), `invite`, `fund` |
 | `arkd.sh` | our operator: `start`, `fund` (on-chain float), `note`, `give` |
+| `licash.sh` | our licash hub: `start`, `info`, `fund <node> <sats>` (free test notes) |
+| `citrea.sh` | a Citrea testnet wallet: `address`, `balance`, `send` |
+| `bark.sh` | a Bark signet wallet: `address`, `balance`, `onboard`, `send` |
+| `spark.sh` | a Spark regtest wallet: `address`, `balance`, `send`, `invoice` |
 | `node.sh` | `route`/`stop` routers in the background, `sync`, `pay`, `route-of`; `balance`, `address`, `onboard`, `hops` of a running router |
-| `offline.sh` | the gateway and preimage server: `start`, `stop`, `endpoints` |
+| `offline.sh` | the gateway and preimage server: `start`, `stop`, `endpoints` (`GATEWAY=multi` uses `cassis-gateway-multi`) |
+| `gateway-multi.sh` | the multi-payee gateway from `../cassis_gateway_multi`: `start`, `stop`, `endpoints` |
 | `demo.sh` | the demo payments of [DEMO.md](DEMO.md): `balances`, `online`, `offline` |
 | `pay.sh` | one payment with the payee serving its invoice, or offline with `OFFLINE=1`, plus an optional failure hook |
 | `up.sh` / `down.sh` | bring everything up / down again |
 | `hooks/` | `pay.sh` failure hooks: `kill-router.sh`, `kill-payee.sh` |
 | `arkd/build.sh` | builds `target/arkd-light` (needs go) |
 
-Needs on `PATH`: `cdk-mintd`, `cdk-cli`, `nak`, `curl`, `hypb` (`cargo
+Needs on `PATH`: `cdk-mintd`, `cdk-cli`, `nak`, `curl`, `jq`, `hypb` (`cargo
 install --path crates/cli` in the hyperb repository, or `$HYPB`); and
-`tmp/fedimintd-v0.12.1` (or `$CASSIS_FEDIMINTD`).
+`tmp/fedimintd-v0.12.1` (or `$CASSIS_FEDIMINTD`). For the added test
+networks also build `licash-hub` in `../licash`
+(`cargo build --manifest-path ../licash/apps/Cargo.toml -p licash-hub-service`,
+or set `$LICASH_HUB`) and `cassis-gateway-multi` in `../cassis_gateway_multi`
+(`cargo build` there, or set `$CASSIS_GATEWAY_MULTI`).
 
 ## Daemons
 
@@ -91,11 +105,16 @@ scripts/live/relay.sh start
 scripts/live/mint.sh start 1; scripts/live/mint.sh start 2
 scripts/live/fedimint.sh start
 scripts/live/arkd.sh start && scripts/live/arkd.sh fund 30000
-source scripts/live/env.sh               # M1, M2, MM, R, A, AL
+scripts/live/licash.sh start
+source scripts/live/env.sh               # M1, M2, MM, R, C, SN, A, AL, L, B, SP
 F=$(scripts/live/fedimint.sh invite)
 
 # Routers: each comes up with its networks and routes, then is funded.
-for r in r1 r2 r3 r4 r5 r6 r7; do scripts/live/node.sh route $r; done
+# r13-r16 are the second-leg routers cashu2 ↔ licash/Bark/Spark/Citrea
+# for 2-hop routes through r1 (cashu1 ↔ cashu2).
+for r in r1 r2 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 r13 r14 r15 r16; do
+  scripts/live/node.sh route $r
+done
 N=scripts/live/node.sh
 scripts/live/mint.sh fund 1 r1 10000;    scripts/live/mint.sh fund 2 r1 10000
 scripts/live/mint.sh fund 2 r2 10000
@@ -110,16 +129,52 @@ scripts/live/mint.sh fund-external cashu.mutinynet.com r6 20000          # print
 scripts/live/mint.sh fund-external cashu.mutinynet.com r6 20000 <quote>  # to pay from faucet.mutinynet.com
 scripts/live/mint.sh fund 2 r7 10000;    scripts/live/arkd.sh give r7 6000
 
-# Wallets: alice pays; bob, carol, dave, erin, frank, grace receive; henry
-# pays from our arkd, through r7.
+# Test-money routes: citrea and starknet-wbtc, our licash hub, Bark signet
+# and Spark regtest. Fund each router on its non-cashu side.
+scripts/live/mint.sh fund 1 r8 10000
+scripts/live/mint.sh fund 1 r10 10000;   scripts/live/licash.sh fund r10 30000
+scripts/live/mint.sh fund 1 r11 10000
+scripts/live/mint.sh fund 1 r12 10000
+
+# Citrea testnet cBTC (faucet to each address):
+#   cassis r8 citrea --network $C address    (and r9, ivan, judy)
+# Bark signet: send signet sats to the on-chain address (signet.2nd.dev),
+# then, once confirmed, move them into Ark:
+#   scripts/live/bark.sh address r11 On-chain
+#   scripts/live/bark.sh onboard r11
+# Spark regtest: send Spark regtest sats to the router's Spark address:
+#   scripts/live/spark.sh address r12
+
+# Second legs for 2-hop routes through r1 (cashu1 ↔ cashu2).
+scripts/live/mint.sh fund 2 r13 15000; scripts/live/licash.sh fund r13 15000
+scripts/live/mint.sh fund 2 r14 15000
+scripts/live/bark.sh send r11 "$(scripts/live/bark.sh address r14 Ark)" 15000
+scripts/live/mint.sh fund 2 r15 15000
+scripts/live/spark.sh send r12 "$(scripts/live/spark.sh address r15)" 15000
+scripts/live/mint.sh fund 2 r16 15000
+scripts/live/citrea.sh send ivan "$(scripts/live/citrea.sh address r16)" 10000
+
+# Wallets: alice pays; bob, carol, dave, erin, frank, grace, ivan (citrea),
+# lara (licash), bruno (bark) and sara (spark) receive; henry pays from our
+# arkd, through r7.
 cassis alice enable $M1;         scripts/live/mint.sh fund 1 alice 40000
 cassis carol enable $R           # needs a little RBTC for claim gas, see findings
 cassis bob enable $M2; cassis dave enable $F; cassis erin enable $A; cassis frank enable $AL
 cassis grace enable $MM
 cassis henry enable $AL;         scripts/live/arkd.sh give henry 6000
+cassis ivan enable $C            # fund its Citrea address from the faucet
+cassis lara enable $L;           scripts/live/licash.sh fund lara 5000
+cassis bruno enable $B; cassis sara enable $SP
+# Optional reverse directions: send them some of the router's Ark/Spark funds.
+#   scripts/live/bark.sh address bruno
+#   scripts/live/bark.sh send r11 <bruno's ark address> 5000
+#   scripts/live/spark.sh send r12 "$(scripts/live/spark.sh address sara)" 5000
 
 # Receiving offline, with the gateway paying payees on mint 2.
 scripts/live/offline.sh start;   scripts/live/mint.sh fund 2 gateway 10000
+# Or the multi-payee gateway from ../cassis_gateway_multi, on the same
+# networks (admin port 7982, website 8082):
+GATEWAY=multi scripts/live/offline.sh start; scripts/live/mint.sh fund 2 gateway-multi 20000
 ```
 
 Afterwards `scripts/live/up.sh` / `down.sh` restart it all;
@@ -145,7 +200,14 @@ scripts/live/pay.sh alice $M1 frank 1000000              # 5 hops (→ our arkad
 scripts/live/pay.sh alice $M1 grace 1000000              # 2 hops (→ cashu.mutinynet.com)
 scripts/live/pay.sh grace $MM dave 500000                # 3 hops out of the public mint
 scripts/live/pay.sh henry $AL dave 1000000              # 4 hops (arkade → cashu → rootstock → fedimint)
+scripts/live/pay.sh alice $M1 ivan 1000000               # 1 hop  (cashu → citrea testnet)
+scripts/live/pay.sh ivan $C alice 1000000                # 1 hop  (citrea → cashu)
+scripts/live/pay.sh alice $M1 lara 1000000               # 1 hop  (cashu → our licash hub)
+scripts/live/pay.sh lara $L alice 1000000                # 1 hop  (licash → cashu)
+scripts/live/pay.sh alice $M1 bruno 1000000              # 1 hop  (cashu → bark signet)
+scripts/live/pay.sh alice $M1 sara 1000000               # expected failure: Spark HTLC creation
 OFFLINE=1 scripts/live/pay.sh alice $M1 bob 1000000      # bob offline: to the gateway, redeemed after
+GATEWAY=multi OFFLINE=1 scripts/live/pay.sh alice $M1 bob 1000000  # same, through cassis-gateway-multi
 ```
 
 The payer takes the cheapest announced route, so stop the routers of
@@ -338,3 +400,62 @@ p. Payers do not try another route when the cheapest cannot carry the
    *Moot as written: payers plan within no lifetime now.*
 q. Payee wallets warn `listing invoices: decode record: invoice names
    another endpoint than its payee` on invoices stored before 6c2ebe5.
+
+## Results: additional test networks (2026-12-31)
+
+Topology added to the live setup: `r8` cashu1 ↔ Citrea testnet, `r10`
+cashu1 ↔ our licash hub (`licash::127.0.0.1:8338`), `r11` cashu1 ↔ Bark
+signet (`bark::signet`) and `r12` cashu1 ↔ Spark regtest
+(`spark::regtest`). Payees: ivan on Citrea, lara on licash, bruno on
+Bark, sara on Spark. The licash hub ran locally on mutinynet's esplora
+and minted free test notes; Citrea wallets were funded from its faucet;
+r12 got 100 000 Spark regtest sats; r11 was funded with signet sats and
+onboarded into Ark (signet board needed 3 confirmations, about 45 min
+in this run).
+
+| Test | Result |
+|---|---|
+| alice cashu1 → ivan Citrea (1 hop) | paid, claimed, 23s |
+| ivan Citrea → alice cashu1 (1 hop) | paid, claimed, 31s |
+| alice cashu1 → lara licash (1 hop) | paid, claimed, 3s |
+| lara licash → alice cashu1 (1 hop) | paid, claimed, 4s |
+| alice cashu1 → bruno Bark (1 hop) | paid, claimed, 5s |
+| normal Ark transfer, r11 → bruno | sent, 5 000 sat |
+| bruno Bark → alice cashu1 (1 hop) | refused before locking: `could not buy upfront credits: cannot fund the first HTLC on bark::signet: invalid: the server's VTXOs live 144 blocks, too few for an HTLC of 184` |
+| Spark normal transfer, r12 → sara | sent, 5 000 sat |
+| alice cashu1 → sara Spark (1 hop) | **expected failure** at Spark HTLC creation, 11s; `hop 1 failed: the outgoing network refused to fund the HTLC: network: spark: Generic error: HTLC creation failed after 3 retries due to leaf spending errors` |
+| sara Spark → alice cashu1 (1 hop) | **expected failure** at Spark HTLC creation before any lock, 13s; `hop 1: could not buy upfront credits: cannot fund the first HTLC on spark::regtest: network: spark: Generic error: HTLC creation failed after 3 retries due to leaf spending errors` |
+| OFFLINE=1 alice cashu1 → bob cashu2 via `cassis-gateway-multi` | paid, redeemed, 2s |
+| OFFLINE=1 ivan Citrea → bob cashu2 via `cassis-gateway-multi` | paid, redeemed, 20s |
+| OFFLINE=1 alice cashu1 → bob cashu2 via plain `cassis-gateway` | paid, redeemed, 3s |
+
+### 2-hop routes (through r1 cashu1 ↔ cashu2 and r13-r16)
+
+| Test | Result |
+|---|---|
+| alice cashu1 → lara licash (r1 + r13) | paid, claimed, 4s |
+| lara licash → alice cashu1 (r13 + r1) | paid, claimed, 5s |
+| alice cashu1 → ivan Citrea (r1 + r16) | paid, claimed, 16s |
+| ivan Citrea → alice cashu1 (r16 + r1) | paid, claimed, 42s |
+| alice cashu1 → bruno Bark (r1 + r14) | paid, claimed, 8s |
+| bruno Bark → alice cashu1 (r14 + r1) | refused before locking: same 144-block Bark VTXO lifetime limit (`HTLC of 184`) |
+| alice cashu1 → sara Spark (r1 + r15) | expected failure at hop 2 Spark HTLC creation, 12s |
+| sara Spark → alice cashu1 (r15 + r1) | expected failure at hop 1 Spark HTLC creation, 9s |
+
+Bark's public signet server gives VTXOs a 144-block lifetime. A payer
+locking on Bark needs the outgoing HTLC plus its exit margin to fit in
+that (184 blocks here, from Bark's 30h incoming margin over 10-minute
+signet blocks), so Bruno→cashu is refused before locking while
+cashu→Bruno and normal Ark transfers work. The first signet faucet tx
+was actually sent on mutinynet; its 100 000 sats sit at r11's on-chain
+address on mutinynet, which `bark::signet` does not watch.
+
+Spark normal transfers work (the wallet has balance and can pay a Spark
+address), but user-to-user HTLCs fail in the Breez SDK before any Spark
+leaf moves: the operators answer `initiate_preimage_swap_v3` with
+`PermissionDenied: consensus initiate preimage swap failed: prepare
+failed: ... session identity does not match request identity`. The SDK
+treats `PermissionDenied` as a leaf-spending error, refreshes leaves and
+retries three times, then reports `HTLC creation failed after 3 retries
+due to leaf spending errors`. (The payer's cashu HTLC in the first test
+stayed locked until its expiry and is refunded by a serving node.)

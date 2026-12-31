@@ -93,6 +93,15 @@ pub enum Command {
         #[command(subcommand)]
         command: SparkCommand,
     },
+    /// Licash bearer-note wallet at one hub.
+    #[cfg(feature = "licash")]
+    Licash {
+        /// `licash::<hub host>`
+        #[arg(long)]
+        network: String,
+        #[command(subcommand)]
+        command: LicashCommand,
+    },
     /// Spark lightning wallet of a `lightning` network enabled with
     /// `--spark-lightning`.
     #[cfg(feature = "spark-lightning")]
@@ -179,6 +188,30 @@ pub enum SparkCommand {
         to: String,
         #[arg(long)]
         amount_sat: u64,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum LicashCommand {
+    Balance,
+    /// The licash address (hex) of this wallet at its hub.
+    Address,
+    /// Take notes out of the wallet as a bearer note.
+    Issue {
+        #[arg(long)]
+        amount_sat: u64,
+    },
+    /// Redeem a bearer note into the wallet.
+    Redeem {
+        #[arg(long)]
+        token: String,
+    },
+    /// Claim a lock the hub minted to this wallet's address.
+    Claim {
+        #[arg(long)]
+        lock: String,
+        #[arg(long)]
+        preimage: String,
     },
 }
 
@@ -403,6 +436,40 @@ pub async fn run(home: &Home, command: Command, span: &Span) -> Result<(), Strin
                 }
                 SparkCommand::Send { to, amount_sat } => {
                     println!("{}", wallet.send(&to, amount_sat).await.map_err(error)?)
+                }
+            }
+        }
+        #[cfg(feature = "licash")]
+        Command::Licash { network, command } => {
+            let network = kind(&network, "licash")?;
+            let wallet = cassis_networks::licash::LicashAdapter::open(
+                network.clone(),
+                &home.mnemonic(&network)?,
+                &home.network_dir(&network),
+                span,
+            )
+            .await?;
+            routine_checks(&wallet).await;
+            match command {
+                LicashCommand::Balance => {
+                    let (spendable, pending) = wallet.balance()?;
+                    println!("{spendable} msat ({pending} locked or in flight)");
+                }
+                LicashCommand::Address => {
+                    println!("{}", wallet.address());
+                }
+                LicashCommand::Issue { amount_sat } => {
+                    let msat = amount_sat.saturating_mul(cassis_core::MSAT_PER_SAT);
+                    println!("{}", wallet.make_bearer(msat).await?);
+                }
+                LicashCommand::Redeem { token } => {
+                    println!("received {} msat", wallet.take_bearer(&token).await?);
+                }
+                LicashCommand::Claim { lock, preimage } => {
+                    println!(
+                        "received {} msat",
+                        wallet.claim_lock(&lock, &preimage).await?
+                    );
                 }
             }
         }
