@@ -23,12 +23,24 @@ jobs:
     outputs:
       matrix: ${{ steps.gen.outputs.matrix }}
     steps:
+      - uses: actions/checkout@v4
+
       - id: gen
         shell: python
         run: |
-          import itertools, json, os
-          features = ["arkade", "bark", "bitcoin", "cashu",
-                      "fedimint", "lightning", "liquid", "rootstock", "spark"]
+          import itertools, json, os, tomllib
+
+          def features(package):
+              with open(f"{package}/Cargo.toml", "rb") as f:
+                  table = tomllib.load(f)
+              # Spark, Solana and Starknet are excluded from release builds.
+              return sorted(
+                  name
+                  for name in table["features"]
+                  if name not in ("default", "spark", "solana-wbtc", "starknet-wbtc")
+              )
+
+          features = features("cassis-wallet")
           combos = [list(c) for n in (1, 2) for c in itertools.combinations(features, n)]
           combos.append(features)
           variants = [
@@ -46,12 +58,25 @@ jobs:
     outputs:
       matrix: ${{ steps.gen.outputs.matrix }}
     steps:
+      - uses: actions/checkout@v4
+
       - id: gen
         shell: python
         run: |
-          import json, os
-          # cassis-gateway and cassis-preimage-server do not support lightning.
-          features = ["arkade", "bark", "bitcoin", "cashu", "fedimint", "liquid", "rootstock", "spark"]
+          import json, os, tomllib
+
+          def features(package):
+              with open(f"{package}/Cargo.toml", "rb") as f:
+                  table = tomllib.load(f)
+              # Spark, Solana and Starknet are excluded from release builds.
+              return {
+                  name
+                  for name in table["features"]
+                  if name not in ("default", "spark", "solana-wbtc", "starknet-wbtc")
+              }
+
+          # cassis-gateway and cassis-preimage-server do not support lightning or licash.
+          features = sorted(features("cassis-gateway") & features("cassis-preimage-server"))
           combos = [[f] for f in features] + [features]
           variants = [
               {
