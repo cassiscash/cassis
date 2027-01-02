@@ -16,7 +16,7 @@ await cassis.addWallet("cashu::mint.example", htlcWallet, undefined);
 await cassis.start();
 ```
 
-The package has native code, so it doesn't run in Expo Go. `htlcWallet` implements the `HtlcWallet` hooks, which lock, check, claim and refund the wallet's HTLCs. Amounts in msat and times are `bigint`s. The [README of `cassis-plugin`](https://github.com/andunieee/cassis/blob/master/cassis-plugin/README.md) describes the whole API.
+The package has native code, so it doesn't run in Expo Go. `htlcWallet` implements the `HtlcWallet` hooks, which lock, check, claim and refund the wallet's HTLCs. Amounts in msat and times are `bigint`s. The [README of `cassis-plugin`](https://github.com/cassiscash/cassis/blob/master/cassis-plugin/README.md) describes the whole API.
 
 ## Build
 

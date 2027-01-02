@@ -1,11 +1,11 @@
 {
   "name": "cassis-plugin",
-  "version": "0.9.0",
+  "version": "0.0.0",
   "description": "Cassis payments for JavaScript wallets that run in a browser",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/andunieee/cassis.git",
+    "url": "git+https://github.com/cassiscash/cassis.git",
     "directory": "cassis-plugin-wasm"
   },
   "type": "module",
