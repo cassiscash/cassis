@@ -35,6 +35,8 @@ extern "C" {
     pub type JsInvoiceRequest;
     #[wasm_bindgen(typescript_type = "RouteChoice")]
     pub type JsRouteChoice;
+    #[wasm_bindgen(typescript_type = "RouteChoice[]")]
+    pub type JsRouteChoices;
     #[wasm_bindgen(typescript_type = "PaymentReport")]
     pub type JsPaymentReport;
     #[wasm_bindgen(typescript_type = "PaymentRecord[]")]
@@ -412,6 +414,20 @@ impl Cassis {
         out(&self.0.find_route(invoice, from).await.map_err(thrown)?)
     }
 
+    #[wasm_bindgen(js_name = findRoutes)]
+    pub async fn find_routes(
+        &self,
+        invoice: String,
+        from: String,
+        max_routes: Option<u32>,
+    ) -> Result<JsRouteChoices, JsValue> {
+        out(&self
+            .0
+            .find_routes(invoice, from, max_routes)
+            .await
+            .map_err(thrown)?)
+    }
+
     pub async fn pay(
         &self,
         invoice: String,
@@ -421,6 +437,20 @@ impl Cassis {
         out(&self
             .0
             .pay(invoice, from, max_routes)
+            .await
+            .map_err(thrown)?)
+    }
+
+    #[wasm_bindgen(js_name = payWithRoute)]
+    pub async fn pay_with_route(
+        &self,
+        invoice: String,
+        from: String,
+        route: String,
+    ) -> Result<JsPaymentReport, JsValue> {
+        out(&self
+            .0
+            .pay_with_route(invoice, from, route)
             .await
             .map_err(thrown)?)
     }

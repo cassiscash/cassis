@@ -21,14 +21,14 @@ use cassis_core::protocol::Invoice;
 use cassis_core::routing::{DEFAULT_NOSTR_RELAYS, TEST_NOSTR_RELAYS};
 use cassis_core::{unix_now, wallet_api};
 use cassis_node::db::{self, Db};
-use cassis_node::node::DEFAULT_MAX_ROUTES;
+use cassis_node::node::{DEFAULT_MAX_ROUTES, PayReport, PayRoute};
 use cassis_node::{DEFAULT_SETTLE_INTERVAL, open_db, open_db_on};
 use iroh::PublicKey;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
-use tracing::{Span, info_span};
+use tracing::{Span, debug, info_span};
 
 /// The file that names the identity a data directory belongs to.
 const IDENTITY_FILE: &str = "node.pub";
@@ -148,6 +148,33 @@ impl Inner {
             .map_err(CassisError::network)?;
         let summary = InvoiceSummary::of(&invoice)?;
         Ok((invoice, summary))
+    }
+
+    /// Run `payment`, reporting its start and its outcome.
+    async fn report_payment(
+        &self,
+        invoice: &Invoice,
+        from: &NetworkId,
+        payment: impl Future<Output = Result<PayReport, String>>,
+    ) -> Result<PaymentReport, CassisError> {
+        let update = |status| PaymentUpdate {
+            payment_hash: invoice.body.payment_hash.to_string(),
+            amount_msat: invoice.body.amount_msat,
+            network: from.0.clone(),
+            status,
+        };
+        self.listener.payment_update(update(PaymentStatus::Pending));
+        let report = match payment.await {
+            Ok(report) => PaymentReport::of(invoice.body.payment_hash, &report),
+            Err(error) => {
+                self.listener.payment_update(update(PaymentStatus::Failed {
+                    reason: error.clone(),
+                }));
+                return Err(CassisError::payment(error));
+            }
+        };
+        self.listener.payment_update(update(report.status.clone()));
+        Ok(report)
     }
 }
 
@@ -387,7 +414,37 @@ impl Cassis {
             .next()
             .await
             .map_err(CassisError::network)?;
-        Ok(RouteChoice::of(&route, &invoice))
+        RouteChoice::of(&route, &invoice)
+    }
+
+    /// Up to `max_routes` ways (three by default) to pay `invoice` from
+    /// `from`, best first, for the user to pick one for
+    /// `pay_with_route`. Fails only when there is none.
+    pub async fn find_routes(
+        &self,
+        invoice: String,
+        from: String,
+        max_routes: Option<u32>,
+    ) -> Result<Vec<RouteChoice>, CassisError> {
+        let invoice = wallet_api::parse_invoice(&invoice).map_err(CassisError::invalid)?;
+        let from = parse_network(&from)?;
+        let max_routes = max_routes.map_or(DEFAULT_MAX_ROUTES, |n| n as usize).max(1);
+        let mut finder = self
+            .running()
+            .await?
+            .route_finder(&invoice, &from, &self.inner.relays);
+        let mut routes = Vec::new();
+        while routes.len() < max_routes {
+            match finder.next().await {
+                Ok(route) => routes.push(RouteChoice::of(&route, &invoice)?),
+                Err(error) if routes.is_empty() => return Err(CassisError::network(error)),
+                Err(error) => {
+                    debug!("no more routes: {error}");
+                    break;
+                }
+            }
+        }
+        Ok(routes)
     }
 
     /// Pay `invoice` from the wallet on `from`, trying up to
@@ -404,33 +461,32 @@ impl Cassis {
         let invoice = wallet_api::parse_invoice(&invoice).map_err(CassisError::invalid)?;
         let from = parse_network(&from)?;
         let node = self.running().await?;
-        let listener = &self.inner.listener;
-        let update = |status| PaymentUpdate {
-            payment_hash: invoice.body.payment_hash.to_string(),
-            amount_msat: invoice.body.amount_msat,
-            network: from.0.clone(),
-            status,
-        };
-        listener.payment_update(update(PaymentStatus::Pending));
-        let report = node
-            .pay_retrying(
-                &invoice,
-                &from,
-                &self.inner.relays,
-                max_routes.map_or(DEFAULT_MAX_ROUTES, |n| n as usize),
-            )
-            .await;
-        let report = match report {
-            Ok(report) => PaymentReport::of(invoice.body.payment_hash, &report),
-            Err(error) => {
-                listener.payment_update(update(PaymentStatus::Failed {
-                    reason: error.clone(),
-                }));
-                return Err(CassisError::payment(error));
-            }
-        };
-        listener.payment_update(update(report.status.clone()));
-        Ok(report)
+        let payment = node.pay_retrying(
+            &invoice,
+            &from,
+            &self.inner.relays,
+            max_routes.map_or(DEFAULT_MAX_ROUTES, |n| n as usize),
+        );
+        self.inner.report_payment(&invoice, &from, payment).await
+    }
+
+    /// [`Cassis::pay`] over one route only: `route` is the
+    /// [`RouteChoice::json`] the user picked from `find_routes`, for the
+    /// same `invoice` and `from`.
+    pub async fn pay_with_route(
+        &self,
+        invoice: String,
+        from: String,
+        route: String,
+    ) -> Result<PaymentReport, CassisError> {
+        let invoice = wallet_api::parse_invoice(&invoice).map_err(CassisError::invalid)?;
+        let from = parse_network(&from)?;
+        let hops = serde_json::from_str(&route)
+            .map_err(|e| CassisError::invalid(format!("invalid route: {e}")))?;
+        let route = PayRoute::over(hops, &invoice, &from).map_err(CassisError::invalid)?;
+        let node = self.running().await?;
+        let payment = node.pay_with_route(&invoice, &from, &self.inner.relays, &route);
+        self.inner.report_payment(&invoice, &from, payment).await
     }
 
     /// Claim what payees claimed, refund what expired, and claim what a

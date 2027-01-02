@@ -94,11 +94,13 @@ pub struct _InvoiceSummary {
 pub struct _RouteHop {
     /// The router's node key (x-only, hex).
     pub router: String,
+    /// A readable name derived from the key, to display.
+    pub router_name: String,
     pub from: String,
     pub to: String,
 }
 
-/// The best way found to pay an invoice from one network.
+/// A way to pay an invoice from one network.
 #[frb(mirror(RouteChoice))]
 pub struct _RouteChoice {
     /// The invoice's network the route ends at.
@@ -106,10 +108,15 @@ pub struct _RouteChoice {
     /// Locked on the paying network, fees included.
     pub cost_msat: u64,
     pub fee_msat: u64,
+    /// The most the routers may charge from upfront credits, on top of
+    /// `cost_msat`; part of it is given back when the payment succeeds.
+    pub upfront_fee_msat: u64,
     /// Seconds the hops are expected to add.
     pub expected_wait_secs: u64,
     /// None when paid directly.
     pub hops: Vec<RouteHop>,
+    /// The route itself, to hand back to `pay_with_route`.
+    pub json: String,
 }
 
 #[frb(mirror(PaymentStatus))]
@@ -149,7 +156,7 @@ pub struct _PaymentFailure {
     pub hop_router: Option<String>,
 }
 
-/// What came of `pay`.
+/// What came of `pay` or `pay_with_route`.
 #[frb(mirror(PaymentReport))]
 pub struct _PaymentReport {
     pub payment_hash: String,

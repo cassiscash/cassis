@@ -75,6 +75,8 @@ pub struct InvoiceRequest {
 pub struct RouteHop {
     /// The router's node key (x-only, hex).
     pub router: String,
+    /// A readable name derived from the key, to display.
+    pub router_name: String,
     pub from: String,
     pub to: String,
 }
@@ -83,13 +85,14 @@ impl From<&RouteAnnouncement> for RouteHop {
     fn from(hop: &RouteAnnouncement) -> Self {
         Self {
             router: hop.node_pubkey.to_hex(),
+            router_name: hop.autoname(),
             from: hop.from.0.clone(),
             to: hop.to.0.clone(),
         }
     }
 }
 
-/// The best way found to pay an invoice from one network.
+/// A way to pay an invoice from one network.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(
@@ -103,21 +106,28 @@ pub struct RouteChoice {
     /// Locked on the paying network, fees included.
     pub cost_msat: u64,
     pub fee_msat: u64,
+    /// The most the routers may charge from upfront credits, on top of
+    /// `cost_msat`; part of it is given back when the payment succeeds.
+    pub upfront_fee_msat: u64,
     /// Seconds the hops are expected to add.
     pub expected_wait_secs: u64,
     /// None when paid directly.
     pub hops: Vec<RouteHop>,
+    /// The route itself, to hand back to `pay_with_route`.
+    pub json: String,
 }
 
 impl RouteChoice {
-    pub(crate) fn of(route: &PayRoute, invoice: &Invoice) -> Self {
-        Self {
+    pub(crate) fn of(route: &PayRoute, invoice: &Invoice) -> Result<Self, CassisError> {
+        Ok(Self {
             network: route.network.0.clone(),
             cost_msat: route.cost_msat(),
             fee_msat: route.cost_msat().saturating_sub(invoice.body.amount_msat),
+            upfront_fee_msat: route.upfront_fee_msat(),
             expected_wait_secs: route.expected_wait_secs(),
             hops: route.hops.iter().map(Into::into).collect(),
-        }
+            json: serde_json::to_string(&route.hops).map_err(CassisError::invalid)?,
+        })
     }
 }
 
@@ -198,7 +208,7 @@ impl From<&PayFailure> for PaymentFailure {
     }
 }
 
-/// What came of `pay`.
+/// What came of `pay` or `pay_with_route`.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(

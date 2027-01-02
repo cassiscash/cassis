@@ -126,6 +126,15 @@ impl CassisPlugin {
         self.0.find_route(invoice, from).await
     }
 
+    pub async fn find_routes(
+        &self,
+        invoice: String,
+        from: String,
+        max_routes: Option<u32>,
+    ) -> Result<Vec<RouteChoice>, CassisError> {
+        self.0.find_routes(invoice, from, max_routes).await
+    }
+
     pub async fn pay(
         &self,
         invoice: String,
@@ -133,6 +142,15 @@ impl CassisPlugin {
         max_routes: Option<u32>,
     ) -> Result<PaymentReport, CassisError> {
         self.0.pay(invoice, from, max_routes).await
+    }
+
+    pub async fn pay_with_route(
+        &self,
+        invoice: String,
+        from: String,
+        route: String,
+    ) -> Result<PaymentReport, CassisError> {
+        self.0.pay_with_route(invoice, from, route).await
     }
 
     pub async fn sync(&self) -> Result<(), CassisError> {

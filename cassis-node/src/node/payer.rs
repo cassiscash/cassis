@@ -152,9 +152,46 @@ pub struct PayRoute {
 }
 
 impl PayRoute {
+    /// The route over `hops`, directly when empty, planned from now.
+    pub fn over(
+        hops: Vec<RouteAnnouncement>,
+        invoice: &Invoice,
+        from: &NetworkId,
+    ) -> Result<Self, String> {
+        let network = hops.last().map_or(from, |hop| &hop.to).clone();
+        let plan = routing::plan_route(
+            &hops,
+            invoice.body.amount_msat,
+            invoice.incoming_delta_for(&network),
+            unix_now(),
+        )?;
+        let route = Self {
+            hops,
+            network,
+            plan,
+        };
+        route.check(invoice, from)?;
+        Ok(route)
+    }
+
     /// What paying over the route costs, fees included.
     pub fn cost_msat(&self) -> u64 {
         self.plan.amounts[0]
+    }
+
+    /// The most the routers may charge from the payer's upfront credits,
+    /// on top of [`PayRoute::cost_msat`].
+    pub fn upfront_fee_msat(&self) -> u64 {
+        let now = unix_now();
+        self.hops
+            .iter()
+            .enumerate()
+            .map(|(i, hop)| {
+                let held = self.plan.expiries[i + 1].saturating_sub(now);
+                hop.upfront_fee_msat()
+                    .saturating_add(hop.hold_fee_msat(self.plan.amounts[i + 1], held))
+            })
+            .fold(0, u64::saturating_add)
     }
 
     /// Expected seconds the route's hops add, not counting the payer's
@@ -202,17 +239,7 @@ fn direct_route(invoice: &Invoice, from: &NetworkId) -> Result<Option<PayRoute>,
     if invoice.target_for(from).is_none() {
         return Ok(None);
     }
-    let plan = routing::plan_route(
-        &[],
-        invoice.body.amount_msat,
-        invoice.incoming_delta_for(from),
-        unix_now(),
-    )?;
-    Ok(Some(PayRoute {
-        hops: Vec::new(),
-        network: from.clone(),
-        plan,
-    }))
+    PayRoute::over(Vec::new(), invoice, from).map(Some)
 }
 
 /// The ways to pay an invoice from one network, best first, found as

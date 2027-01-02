@@ -24,6 +24,9 @@ checks through `cassis_core::wallet_api`.
   Lifecycle is explicit: `start`, `suspend` (closes the iroh endpoints, as
   mobile hosts must when backgrounded), `resume`, `shutdown`. Then
   `create_invoice`, `find_route`, `pay`, `sync`, `payments`, `invoices`.
+  To let the user pick the route, `find_routes` lists the best ones with
+  their fees, expected wait and routers, and `pay_with_route` takes the
+  `json` of the one picked, trying no other.
   Rust hosts without a file system open it with `Cassis::with_storage`,
   the database on a `StorageBackend` of their own (redb's).
 - `HtlcWallet` — the hooks a wallet implements on each network it pays and

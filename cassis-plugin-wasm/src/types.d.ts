@@ -29,6 +29,7 @@ export interface InvoiceRequest {
 }
 export interface RouteHop {
   router: string;
+  routerName: string;
   from: string;
   to: string;
 }
@@ -36,8 +37,10 @@ export interface RouteChoice {
   network: string;
   costMsat: number;
   feeMsat: number;
+  upfrontFeeMsat: number;
   expectedWaitSecs: number;
   hops: RouteHop[];
+  json: string;
 }
 export type PaymentStatus =
   | { kind: "pending" }
