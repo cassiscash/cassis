@@ -1,6 +1,7 @@
 [package]
 name = "cassis-plugin-wasm"
 edition.workspace = true
+license.workspace = true
 
 # `cassis-plugin` for JavaScript wallets in a browser: the same API, over
 # wasm-bindgen, for a Web Worker. See README.md.

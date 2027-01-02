@@ -1,6 +1,7 @@
 [package]
 name = "cassis-admin"
 edition.workspace = true
+license.workspace = true
 
 # The admin interface every Cassis daemon serves to hyperb renderers:
 # what is the same in cassis-routerd, cassis-gateway and

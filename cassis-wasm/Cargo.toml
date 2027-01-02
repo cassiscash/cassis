@@ -1,6 +1,7 @@
 [package]
 name = "cassis-wasm"
 edition.workspace = true
+license.workspace = true
 
 # Browser bindings for wallets: the iroh transport (cassis-hop requests
 # to a payee, serving COMMIT as a payee, Cassis Order Protocol streams)

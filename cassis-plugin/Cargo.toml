@@ -1,6 +1,7 @@
 [package]
 name = "cassis-plugin"
 edition.workspace = true
+license.workspace = true
 
 # Cassis for wallets that already exist: the payments and the Cassis
 # Order Protocol, over iroh, with the money left to the wallet. It locks,

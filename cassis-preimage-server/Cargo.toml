@@ -1,6 +1,7 @@
 [package]
 name = "cassis-preimage-server"
 edition.workspace = true
+license.workspace = true
 
 [features]
 default = ["arkade", "bark", "bitcoin", "cashu", "fedimint", "liquid", "rootstock", "citrea", "solana-wbtc", "starknet-wbtc"]

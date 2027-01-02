@@ -1,6 +1,7 @@
 [package]
 name = "cassis-cop"
 edition.workspace = true
+license.workspace = true
 
 # The Cassis Order Protocol (https://cop.cassis.cash) over iroh, with no
 # UI: a client that keeps a server's page resolved for the host to draw,

@@ -1,6 +1,7 @@
 [package]
 name = "cassis-licash"
 edition.workspace = true
+license.workspace = true
 
 [features]
 default = ["http"]

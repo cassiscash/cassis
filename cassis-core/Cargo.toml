@@ -1,6 +1,7 @@
 [package]
 name = "cassis-core"
 edition.workspace = true
+license.workspace = true
 
 [features]
 default = ["node"]

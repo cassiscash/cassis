@@ -1,6 +1,7 @@
 [package]
 name = "cassis-node"
 edition.workspace = true
+license.workspace = true
 
 # A Cassis node: pays and is paid over iroh, routes for whoever hands it
 # a router, and keeps what it must not lose in its own database. The

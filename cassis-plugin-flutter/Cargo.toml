@@ -1,6 +1,7 @@
 [package]
 name = "cassis-plugin-flutter"
 edition.workspace = true
+license.workspace = true
 
 # `cassis-plugin` for Flutter, through flutter_rust_bridge: uniffi's Dart
 # generator cannot await Dart callbacks yet, so this adapter turns Dart

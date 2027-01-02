@@ -1,6 +1,7 @@
 [package]
 name = "cassis-networks"
 edition.workspace = true
+license.workspace = true
 
 # Opens the network adapters compiled in, one cargo feature per network,
 # for the binaries that run Cassis nodes (cassis-wallet, cassis-routerd).

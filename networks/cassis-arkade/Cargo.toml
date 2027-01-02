@@ -1,6 +1,7 @@
 [package]
 name = "cassis-arkade"
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 async-trait = { workspace = true }
