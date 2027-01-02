@@ -1,6 +1,6 @@
-# uniffi-bindgen-react-native config for a React Native wallet (minibits):
-# copy it to the root of the RN module. It only points at cassis-plugin;
-# no RN code lives in cassis. `ubrn checkout` clones cassis into
+# uniffi-bindgen-react-native config for a React Native wallet that builds
+# its own module instead of using react-native-cassis: copy it to the root
+# of the RN module. `ubrn checkout` clones cassis into
 # rust_modules/, then `ubrn build android|ios --and-generate`.
 #
 # The ubrn version must speak the uniffi version pinned in cassis's

@@ -1,8 +1,8 @@
 name: release-npm
 
-# Builds cassis-plugin-wasm and publishes it to npm as cassis-plugin, with the
-# version of the release tag. npm trusts this workflow by its file name, so it
-# needs no token.
+# Publishes to npm, with the version of the release tag, cassis-plugin (from
+# cassis-plugin-wasm) and react-native-cassis (from cassis-plugin-react-native).
+# npm trusts this workflow by its file name, so it needs no token.
 
 on:
   push:
@@ -17,7 +17,7 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  publish:
+  cassis-plugin:
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -71,6 +71,57 @@ jobs:
           '
 
       # Prereleases (v1.0.0-rc.1) go under the "next" dist-tag, not "latest".
+      - name: Publish
+        run: |
+          case "$(node -p 'require("./package.json").version')" in
+            *-*) dist_tag=next ;;
+            *) dist_tag=latest ;;
+          esac
+          npm publish --provenance --tag "$dist_tag"
+
+  react-native-cassis:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: cassis-plugin-react-native
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - name: Set version
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: npm version --no-git-tag-version --allow-same-version "${TAG#v}"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-ndk
+        run: cargo install --locked cargo-ndk --version 4.1.2
+
+      - name: Build
+        run: ./build.sh
+
+      - name: Check the package
+        run: |
+          npm run typecheck
+          for abi in arm64-v8a x86_64; do
+            test -s "android/src/main/jniLibs/$abi/libcassis_plugin.a"
+          done
+
       - name: Publish
         run: |
           case "$(node -p 'require("./package.json").version')" in

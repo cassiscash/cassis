@@ -1,0 +1,83 @@
+{
+  "name": "react-native-cassis",
+  "version": "0.1.0",
+  "description": "Cassis payments and order portals for React Native",
+  "main": "./lib/module/index.js",
+  "types": "./lib/typescript/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/typescript/src/index.d.ts",
+      "default": "./lib/module/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "lib",
+    "android",
+    "cpp",
+    "react-native.config.js",
+    "!android/build",
+    "!**/.*"
+  ],
+  "scripts": {
+    "build": "./build.sh",
+    "typecheck": "tsc"
+  },
+  "keywords": [
+    "react-native",
+    "android"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/andunieee/cassis.git",
+    "directory": "cassis-plugin-react-native"
+  },
+  "author": "andunie <andunie@cassis.cash> (https://github.com/andunieee)",
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@ubjs/core": "0.31.0-8",
+    "uniffi-bindgen-react-native": "0.31.0-8"
+  },
+  "peerDependencies": {
+    "react": "*",
+    "react-native": "*"
+  },
+  "devDependencies": {
+    "@react-native/babel-preset": "0.85.0",
+    "@types/react": "19.3.4",
+    "react": "19.2.3",
+    "react-native": "0.85.0",
+    "react-native-builder-bob": "0.44.2",
+    "typescript": "6.0.3"
+  },
+  "react-native-builder-bob": {
+    "source": "src",
+    "output": "lib",
+    "targets": [
+      [
+        "module",
+        {
+          "esm": true
+        }
+      ],
+      [
+        "typescript",
+        {
+          "project": "tsconfig.build.json"
+        }
+      ]
+    ]
+  },
+  "codegenConfig": {
+    "name": "CassisSpec",
+    "type": "modules",
+    "jsSrcsDir": "src",
+    "android": {
+      "javaPackageName": "com.cassis"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+node_modules
+/lib
+/src
+/cpp
+android/build.gradle
+android/CMakeLists.txt
+android/cpp-adapter.cpp
+android/src/main/AndroidManifest.xml
+android/src/main/java
+android/src/main/jniLibs

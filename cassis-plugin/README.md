@@ -81,8 +81,9 @@ uniffi is pinned in the workspace `Cargo.toml` to what
 uniffi-bindgen-react-native supports, since ubrn lags uniffi releases. Bump
 them together.
 
-- **React Native** (minibits): a ubrn module whose `ubrn.config.yaml` points
-  at this crate; see `hosts/react-native/ubrn.config.yaml`.
+- **React Native** (minibits): `cassis-plugin-react-native`, on npm as
+  `react-native-cassis`. A wallet that builds a ubrn module of its own can
+  start from `hosts/react-native/ubrn.config.yaml`.
 - **Flutter** (Bull Bitcoin): `cassis-plugin-flutter`.
 - **Web wallets in Rust** (the licash web wallet): a dependency with
   `default-features = false`, built for `wasm32-unknown-unknown` in a Web
