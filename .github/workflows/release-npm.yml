@@ -1,0 +1,80 @@
+name: release-npm
+
+# Builds cassis-plugin-wasm and publishes it to npm as cassis-plugin, with the
+# version of the release tag. npm trusts this workflow by its file name, so it
+# needs no token.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish as (the version, with a leading v)"
+        required: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: cassis-plugin-wasm
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - name: Set version
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: npm version --no-git-tag-version --allow-same-version "${TAG#v}"
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      - id: wasm-bindgen
+        run: sed -n 's/^wasm-bindgen = "=\([^"]*\)"$/version=\1/p' Cargo.toml >> "$GITHUB_OUTPUT"
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
+
+      - name: Build
+        run: |
+          cargo fetch --locked --target wasm32-unknown-unknown
+          ./build.sh
+
+      - name: Check that the package loads
+        run: |
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import { initSync, suggestedProviders } from "cassis-plugin";
+            initSync({ module: readFileSync("pkg/cassis_plugin_wasm_bg.wasm") });
+            console.log(suggestedProviders(false));
+          '
+
+      # Prereleases (v1.0.0-rc.1) go under the "next" dist-tag, not "latest".
+      - name: Publish
+        run: |
+          case "$(node -p 'require("./package.json").version')" in
+            *-*) dist_tag=next ;;
+            *) dist_tag=latest ;;
+          esac
+          npm publish --provenance --tag "$dist_tag"
